@@ -8,6 +8,7 @@ use App\ShellCommandExecutor;
 class SystemController
 {
     private const TOP_REFRESH_SECONDS = 2;
+    private const NO_TEMPERATURE = 'unavailable (no drive temperature sensor detected)';
 
     private string $appRoot = '';
 
@@ -33,15 +34,17 @@ class SystemController
         $router->addRoute('GET', '/system-info', [$this, 'systemInfo']);
         $router->addRoute('GET', '/top', [$this, 'top'], $appRoot . '/templates/shell_command_raw_content.html.php');
         $router->addRoute('GET', '/top/live', [$this, 'topLive']);
-        $router->addRoute('GET', '/update-code', [$this, 'updateCode'], $appRoot . '/templates/shell_command_raw_content.html.php');
-        $router->addRoute('POST', '/update-code', [$this, 'updateCode'], $appRoot . '/templates/shell_command_raw_content.html.php');
-        $router->addRoute('GET', '/rebuild-containers', [$this, 'rebuildContainers'], $appRoot . '/templates/shell_command_raw_content.html.php');
-        $router->addRoute('POST', '/rebuild-containers', [$this, 'rebuildContainers'], $appRoot . '/templates/shell_command_raw_content.html.php');
+        foreach (['/update-code', '/rebuild-containers'] as $path) {
+            $router->addRoute('GET', $path, [$this, 'showMaintenance']);
+            $router->addRoute('POST', $path, function () use ($path) {
+                $this->runMaintenance($path);
+            });
+        }
     }
 
     public function index(): array
     {
-        return ['shellCommandRawContent' => ['Loading system information…']];
+        return ['shellCommandRawContent' => []];
     }
 
     public function systemInfo(): void
@@ -49,14 +52,11 @@ class SystemController
         header('Content-Type: application/json; charset=utf-8');
         header('Cache-Control: no-store');
 
-        echo json_encode([
-            'ok' => true,
-            'lines' => $this->getSystemInfoLines(),
-        ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+        echo json_encode($this->getSystemInfo(), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
         exit;
     }
 
-    private function getSystemInfoLines(): array
+    private function getSystemInfo(): array
     {
         $stripAnsi = static function (string $line): string {
             return (string)preg_replace('/\x1b\[[0-9;]*m/', '', $line);
@@ -105,20 +105,19 @@ class SystemController
             return $device . '  ' . $size . '  ' . $used . '  ' . $avail . '  ' . $usep . '  ' . $mount;
         };
 
-        $sysInfoLines = self::sanitizeShellLines(
-            ShellCommandExecutor::executeWithSplitByLines('landscape-sysinfo 2>&1')
-        );
+        $system = ShellCommandExecutor::executeWithStatus('landscape-sysinfo 2>&1');
+        $sysInfoLines = self::sanitizeShellLines($system['lines']);
 
         // landscape-sysinfo may print raw 1K-block disk values for USB mounts.
         // Hide those lines and show explicit human-readable df output below.
         $sysInfoLines = array_values(array_filter($sysInfoLines, static fn(string $line): bool => !$isRawUsbDfLine($line)));
 
-        // Use the same command user runs manually for consistency.
-        $usbDiskLines = self::sanitizeShellLines(
-            ShellCommandExecutor::executeWithSplitByLines("df -h | grep 'usb' 2>&1")
-        );
-
-        $usbDiskLines = array_values(array_filter($usbDiskLines, static fn(string $line): bool => trim($line) !== ''));
+        // A successful df with no USB disks is distinct from a failed command.
+        $disks = ShellCommandExecutor::executeWithStatus('df -h 2>&1');
+        $usbDiskLines = self::sanitizeShellLines($disks['lines']);
+        if ($disks['exitCode'] === 0) {
+            $usbDiskLines = array_filter($usbDiskLines, static fn(string $line): bool => str_contains($line, 'usb'));
+        }
         $usbDiskLines = array_values(array_map(static fn(string $line): string => $normalizeUsbDfLine($line), $usbDiskLines));
 
         $allLines = $sysInfoLines;
@@ -132,27 +131,36 @@ class SystemController
 
         $allLines[] = '';
         $allLines[] = 'SSD temperature:';
-        foreach ($this->getSsdTemperatureLines() as $line) {
+        $temperatures = $this->getSsdTemperatureLines($hasTemperature);
+        foreach ($temperatures as $line) {
             $allLines[] = $line;
         }
 
-        return $allLines;
+        $sections = [
+            'system' => ['ok' => $system['exitCode'] === 0 && trim(implode('', $sysInfoLines)) !== '', 'lines' => $sysInfoLines],
+            'disks' => ['ok' => $disks['exitCode'] === 0, 'lines' => $usbDiskLines],
+            'temperature' => ['ok' => $hasTemperature, 'lines' => $temperatures],
+        ];
+        return ['ok' => !in_array(false, array_column($sections, 'ok'), true), 'sections' => $sections, 'lines' => $allLines];
     }
 
-    private function getSsdTemperatureLines(): array
+    private function getSsdTemperatureLines(?bool &$available = null): array
     {
+        $available = false;
         try {
             $command = self::ssdTemperatureCommand();
         } catch (\InvalidArgumentException $e) {
             return ['configuration error: ' . $e->getMessage()];
         }
 
-        $raw = self::sanitizeShellLines(
-            ShellCommandExecutor::executeWithSplitByLines($command)
-        );
-        $raw = array_values(array_filter($raw, static fn(string $line): bool => trim($line) !== ''));
-
-        return self::parseSsdTemperatureLines($raw);
+        $execution = ShellCommandExecutor::executeWithStatus($command);
+        $raw = self::sanitizeShellLines($execution['lines']);
+        if ($execution['exitCode'] !== 0) {
+            return $raw ?: ['Не удалось получить температуру накопителей.'];
+        }
+        $readings = self::parseSsdTemperatureLines($raw);
+        $available = $readings !== [self::NO_TEMPERATURE];
+        return $readings;
     }
 
     private static function ssdTemperatureCommand(): string
@@ -221,7 +229,8 @@ class SystemController
             fi
             SH;
 
-        return str_replace('__SSD_DEVICE_TYPE_CASES__', rtrim($deviceTypeCases), $command);
+        // The script runs under a Unix shell even when PHP sources are mounted from Windows.
+        return str_replace(['__SSD_DEVICE_TYPE_CASES__', "\r\n"], [rtrim($deviceTypeCases), "\n"], $command);
     }
 
     /** @return array<string, string> */
@@ -307,7 +316,7 @@ class SystemController
         $display = array_values($display);
 
         if (count($display) === 0) {
-            return ['unavailable (no drive temperature sensor detected)'];
+            return [self::NO_TEMPERATURE];
         }
 
         return $display;
@@ -411,7 +420,29 @@ class SystemController
         return ShellCommandExecutor::executeWithSplitByLines($command, true);
     }
 
-    public function updateCode(): array
+    public function showMaintenance(): never
+    {
+        header('Location: /settings?tab=service', true, 303);
+        exit;
+    }
+
+    private function runMaintenance(string $path): never
+    {
+        session_start();
+        $token = $_SESSION['maintenanceToken'] ?? null;
+        if (!$token || !is_string($_POST['token'] ?? null) || !hash_equals($token, $_POST['token'])
+            || ($_POST['confirm'] ?? null) !== $path) {
+            http_response_code(403);
+            exit('Подтвердите действие заново в разделе «Обслуживание».');
+        }
+        unset($_SESSION['maintenanceToken']);
+        $result = $path === '/update-code' ? $this->updateCode() : $this->rebuildContainers();
+        $_SESSION['maintenanceResult'] = ['path' => $path, 'time' => date('d.m.Y H:i'), 'lines' => $result['shellCommandRawContent']];
+        session_write_close();
+        $this->showMaintenance();
+    }
+
+    private function updateCode(): array
     {
         $localAppRoot = $this->appRoot !== '' ? $this->appRoot : getcwd();
         $targetAppRoot = ShellCommandExecutor::resolveTargetAppRoot($localAppRoot);
@@ -429,7 +460,7 @@ class SystemController
         )];
     }
 
-    public function rebuildContainers(): array
+    private function rebuildContainers(): array
     {
         $localAppRoot = $this->appRoot !== '' ? $this->appRoot : getcwd();
         $targetAppRoot = ShellCommandExecutor::resolveTargetAppRoot($localAppRoot);
@@ -450,13 +481,13 @@ class SystemController
             . 'else echo "docker compose not found or not permitted for current user"; exit 1; fi';
 
         $bg = 'nohup sh -lc ' . escapeshellarg($composeRun . ' >> ' . escapeshellarg($logFile) . ' 2>&1')
-            . ' >/dev/null 2>&1 < /dev/null & echo "Rebuild started in background. Log: ' . $logFile . '"';
+            . ' >/dev/null 2>&1 < /dev/null & echo "Пересборка запущена в фоне. Журнал: ' . $logFile . '"';
 
         $lines = self::sanitizeShellLines(
             ShellCommandExecutor::executeWithSplitByLines(ShellCommandExecutor::wrapForAppShell($pathPrefix . $bg))
         );
 
-        $lines[] = 'Tip: open server shell and run: tail -f ' . $logFile;
+        $lines[] = 'Чтобы посмотреть журнал на сервере, выполните tail -f ' . $logFile;
 
         return ['shellCommandRawContent' => $lines];
     }

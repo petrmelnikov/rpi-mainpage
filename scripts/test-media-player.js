@@ -53,7 +53,7 @@ function fixture(nativeHls = false, mode = 'software-transcode') {
 (async () => {
     const { context, requests, stopped } = fixture();
     await context.startHlsPlayback('/movie.mkv', 'Movie', 1);
-    assert.equal(context.playbackBadge.textContent, 'HLS · Transcoding · Soft (libx264)');
+    assert.equal(context.playbackBadge.textContent, 'HLS · Программное кодирование (libx264)');
     assert.equal(requests.length, 1);
     assert.equal(requests[0].body.startTime, 22.5, 'send saved position before starting worker');
     assert.equal(context.hlsInstance.config.startPosition, 22.5, 'Hls.js must start fetching at saved position');
@@ -89,12 +89,12 @@ function fixture(nativeHls = false, mode = 'software-transcode') {
     await native.context.startHlsPlayback('/movie.mkv', 'Movie', 1);
     assert.equal(native.context.player.source.sources[0].type, 'application/vnd.apple.mpegurl');
     assert.equal(native.context.hlsInstance, null, 'native HLS must not attach Hls.js');
-    assert.equal(native.context.playbackBadge.textContent, 'HLS · Audio transcoding · Soft (AAC)', 'native HLS can still transcode audio');
+    assert.equal(native.context.playbackBadge.textContent, 'HLS · Аудио · Программно (AAC)', 'native HLS can still transcode audio');
 
     const direct = fixture().context;
     for (const type of ['audio', 'video']) {
         direct.setDirectSource('file', 'file', type, type + '/mp4');
-        assert.equal(direct.playbackBadge.textContent, 'Native playback');
+        assert.equal(direct.playbackBadge.textContent, 'Прямое воспроизведение');
     }
 
     let onError;
@@ -105,11 +105,11 @@ function fixture(nativeHls = false, mode = 'software-transcode') {
     direct.directFallbackAttempted = direct.isMediaReadyForSave = false;
     vm.runInContext(mediaError, direct);
     onError({ target: { tagName: 'SOURCE', parentElement: {} } });
-    assert.equal(direct.playbackBadge.textContent, 'Native playback', 'ignore errors from replaced sources');
+    assert.equal(direct.playbackBadge.textContent, 'Прямое воспроизведение', 'ignore errors from replaced sources');
     onError({ target: { tagName: 'SOURCE', parentElement: direct.player.media } });
-    assert.equal(direct.playbackBadge.textContent, 'Starting HLS…');
+    assert.equal(direct.playbackBadge.textContent, 'Запуск HLS…');
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(direct.playbackBadge.textContent, 'HLS · Transcoding · Soft (libx264)', 'source errors must trigger HLS fallback');
+    assert.equal(direct.playbackBadge.textContent, 'HLS · Программное кодирование (libx264)', 'source errors must trigger HLS fallback');
 
     const remux = fixture(false, 'remux');
     await remux.context.startHlsPlayback('/movie.mkv', 'Movie', 1);
@@ -120,16 +120,16 @@ function fixture(nativeHls = false, mode = 'software-transcode') {
         const hardware = fixture(false, 'hardware-transcode');
         const { context: ctx, timers } = hardware;
         await ctx.startHlsPlayback('/movie.mkv', 'Movie', 1);
-        assert.equal(ctx.playbackBadge.textContent, 'HLS · Checking hardware…', 'do not promise hardware based on the plan alone');
+        assert.equal(ctx.playbackBadge.textContent, 'HLS · Проверка ускорения…', 'do not promise hardware based on the plan alone');
         ctx.fetch = async () => ({ async json() { return { session: { actualMode: 'hardware-transcode' } }; } });
         await ctx.playbackModeTimer();
-        assert.equal(ctx.playbackBadge.textContent, 'HLS · Transcoding · Hardware (RKMPP)');
+        assert.equal(ctx.playbackBadge.textContent, 'HLS · Аппаратное кодирование (RKMPP)');
         ctx.fetch = async url => {
             assert.match(url, /status\?modeOnly=1&sessionId=new-session/);
             return { ok: true, async json() { return { session }; } };
         };
         await ctx.playbackModeTimer();
-        assert.equal(ctx.playbackBadge.textContent, 'HLS · Transcoding · Soft (libx264)');
+        assert.equal(ctx.playbackBadge.textContent, 'HLS · Программное кодирование (libx264)');
         assert.equal(timers.size, 0, 'stop polling on fallback');
     }
 
@@ -137,10 +137,10 @@ function fixture(nativeHls = false, mode = 'software-transcode') {
     await hybrid.startHlsPlayback('/movie.mkv', 'Movie', 1);
     hybrid.fetch = async () => ({ async json() { return { session: { actualMode: 'hybrid-transcode' } }; } });
     await hybrid.playbackModeTimer();
-    assert.match(hybrid.playbackBadge.textContent, /Soft decode \/ Hardware encode/);
+    assert.match(hybrid.playbackBadge.textContent, /Программное декодирование \/ аппаратное кодирование/);
     hybrid.fetch = async () => ({ async json() { return { session: { actualMode: 'software-transcode' } }; } });
     await hybrid.playbackModeTimer();
-    assert.match(hybrid.playbackBadge.textContent, /Soft \(libx264\)/);
+    assert.match(hybrid.playbackBadge.textContent, /Программное кодирование \(libx264\)/);
 
     const previous = fixture(false, 'hardware-transcode');
     await previous.context.startHlsPlayback('/movie.mkv', 'Movie', 1);
@@ -150,10 +150,10 @@ function fixture(nativeHls = false, mode = 'software-transcode') {
     assert.equal(previous.context.playbackBadge.hidden, true);
     previous.context.setDirectSource('other', 'other', 'video', 'video/mp4');
     await checking;
-    assert.equal(previous.context.playbackBadge.textContent, 'Native playback', 'ignore stale hardware status');
+    assert.equal(previous.context.playbackBadge.textContent, 'Прямое воспроизведение', 'ignore stale hardware status');
     assert.equal(previous.timers.size, 0);
     previous.context.failPlayback('failed');
-    assert.equal(previous.context.playbackBadge.textContent, 'Playback failed');
+    assert.equal(previous.context.playbackBadge.textContent, 'Ошибка воспроизведения');
 
     const swipe = fixture(true);
     const ctx = swipe.context;

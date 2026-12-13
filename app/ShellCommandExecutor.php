@@ -30,20 +30,26 @@ class ShellCommandExecutor
         return 'sudo -n -u ' . self::LEGACY_LOCAL_RUN_USER . ' -H bash -lc ' . escapeshellarg($command);
     }
 
-    public static function execute(string $command, bool $forceSsh = false): string
+    /** @return array{lines: list<string>, exitCode: int} */
+    public static function executeWithStatus(string $command, bool $forceSsh = false): array
     {
         $effectiveCommand = self::buildEffectiveCommand($command, $forceSsh);
         $output = [];
         $exitCode = 0;
         exec($effectiveCommand, $output, $exitCode);
+        return ['lines' => $output, 'exitCode' => $exitCode];
+    }
 
-        $result = implode("\n", $output);
+    public static function execute(string $command, bool $forceSsh = false): string
+    {
+        $execution = self::executeWithStatus($command, $forceSsh);
+        $result = implode("\n", $execution['lines']);
 
         if ($result !== '') {
             $result .= "\n";
         }
 
-        if ($exitCode !== 0 && $result === '') {
+        if ($execution['exitCode'] !== 0 && $result === '') {
             throw new \RuntimeException('Command execution failed');
         }
 

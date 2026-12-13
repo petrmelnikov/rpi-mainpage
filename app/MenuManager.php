@@ -95,18 +95,18 @@ class MenuManager
         $errors = [];
 
         if (empty(trim($name))) {
-            $errors[] = 'Name is required';
+            $errors[] = 'Укажите название';
         }
 
         if (empty(trim($url))) {
-            $errors[] = 'URL is required';
+            $errors[] = 'Укажите адрес';
         } else {
             // More flexible URL validation for local development and internal networks
             $isValidUrl = filter_var($url, FILTER_VALIDATE_URL) || 
                          preg_match('/^https?:\/\/(localhost|127\.0\.0\.1|\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})(:\d+)?/', $url);
             
             if (!$isValidUrl) {
-                $errors[] = 'Invalid URL format';
+                $errors[] = 'Проверьте адрес ссылки';
             }
         }
 

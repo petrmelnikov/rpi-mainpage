@@ -19,7 +19,9 @@
     function updateSelection() {
         const selected = boxes.filter(box => box.checked).length;
         count.textContent = selected;
-        remove.disabled = clear.hidden = selected === 0;
+        remove.disabled = selected === 0;
+        document.getElementById('selectionActions').hidden = selected === 0;
+        document.getElementById('fileTotals').hidden = selected > 0;
         selectAll.checked = selected === boxes.length;
         selectAll.indeterminate = selected > 0 && !selectAll.checked;
     }
@@ -52,9 +54,9 @@
         }));
         if (!items.length) return event.preventDefault();
 
-        message.textContent = 'This cannot be undone.'
-            + (items.some(item => item.isDir) ? ' Only empty directories can be deleted.' : '');
-        confirm.textContent = 'Delete (' + items.length + ')';
+        message.textContent = 'Отменить удаление будет невозможно.'
+            + (items.some(item => item.isDir) ? ' Удалить можно только пустые папки.' : '');
+        confirm.textContent = 'Удалить (' + items.length + ')';
         showItems(items);
     });
 
@@ -65,7 +67,7 @@
     confirm.addEventListener('click', async () => {
         if (deleting || !items.length) return;
         deleting = true;
-        confirm.textContent = 'Deleting…';
+        confirm.textContent = 'Удаление…';
         const buttons = modal.querySelectorAll('button');
         buttons.forEach(button => button.disabled = true);
         try {
@@ -75,21 +77,21 @@
                 body: JSON.stringify({ items })
             });
             const result = await response.json();
-            if (!response.ok || !result.ok) throw new Error(result.error || 'Deletion failed.');
+            if (!response.ok || !result.ok) throw new Error(result.error || 'Не удалось удалить выбранные объекты.');
             if (!result.errors.length) {
                 window.location.reload();
                 return;
             }
-            message.textContent = 'Deleted ' + result.deleted + ' of ' + items.length + '. Could not delete the following items.';
+            message.textContent = 'Удалено ' + result.deleted + ' из ' + items.length + '. Не удалось удалить следующие объекты.';
             showItems(result.errors);
         } catch (error) {
-            message.textContent = 'Could not confirm deletion. Close to refresh the list. ' + error.message;
+            message.textContent = 'Не удалось подтвердить удаление. Закройте окно, чтобы обновить список. ' + error.message;
         }
 
         deleting = false;
         buttons.forEach(button => button.disabled = false);
         confirm.hidden = true;
-        cancel.textContent = 'Close';
+        cancel.textContent = 'Закрыть';
         message.classList.add('text-danger');
         message.parentElement.scrollTop = 0;
         cancel.focus();

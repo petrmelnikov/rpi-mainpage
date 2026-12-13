@@ -124,14 +124,21 @@ class FileIndexController
         });
     }
 
+    private static function catalogQuery(string $path, array $input): string
+    {
+        $params = ['path' => trim($path, '/')];
+        foreach (['q', 'sort', 'order'] as $name) {
+            if (isset($input[$name]) && is_string($input[$name])) {
+                $params[$name] = $input[$name];
+            }
+        }
+        $query = http_build_query(array_filter($params, static fn(string $value): bool => $value !== ''));
+        return $query === '' ? '' : '?' . $query;
+    }
+
     private static function buildRedirectUrl(string $returnPath): string
     {
-        $redirectUrl = '/file-index';
-        $returnPath = trim((string)$returnPath);
-        if ($returnPath !== '') {
-            $redirectUrl .= '?path=' . urlencode(trim($returnPath, '/'));
-        }
-        return $redirectUrl;
+        return '/file-index' . self::catalogQuery($returnPath, $_POST);
     }
 
     private static function redirectWithError(string $redirectUrl, string $error): void
@@ -141,20 +148,20 @@ class FileIndexController
         exit;
     }
 
-    private static function validateSinglePathSegment(string $name, string $label = 'Name'): string
+    private static function validateSinglePathSegment(string $name, string $label): string
     {
         $name = trim($name);
         if ($name === '') {
-            throw new \InvalidArgumentException($label . ' is required');
+            throw new \InvalidArgumentException($label . ' не может быть пустым.');
         }
         if (str_contains($name, '/') || str_contains($name, '\\')) {
-            throw new \InvalidArgumentException($label . ' must not contain slashes');
+            throw new \InvalidArgumentException($label . ' не должно содержать косых черт.');
         }
         if (str_contains($name, "\0")) {
-            throw new \InvalidArgumentException('Invalid characters in ' . strtolower($label));
+            throw new \InvalidArgumentException($label . ' содержит недопустимые символы.');
         }
         if ($name === '.' || $name === '..') {
-            throw new \InvalidArgumentException('Invalid ' . strtolower($label));
+            throw new \InvalidArgumentException($label . ' не может состоять из одной или двух точек.');
         }
         return $name;
     }
@@ -517,7 +524,7 @@ class FileIndexController
         }
         $breadcrumbs = [];
 
-        $breadcrumbs[] = ['name' => 'Root', 'path' => ''];
+        $breadcrumbs[] = ['name' => basename($catalogPath) ?: 'Корень', 'path' => ''];
         if ($currentPath !== '') {
             $pathParts = explode('/', $currentPath);
             $buildPath = '';
@@ -527,10 +534,11 @@ class FileIndexController
             }
         }
 
+        $readError = null;
         if (is_dir($currentFullPath)) {
             try {
                 if (!is_readable($currentFullPath)) {
-                    $errors[] = 'Directory is not readable: ' . $currentFullPath;
+                    $readError = 'Нет прав на чтение папки.';
                 } elseif ($isSearchActive) {
                     $iterator = new \RecursiveIteratorIterator(
                         new \RecursiveDirectoryIterator(
@@ -577,10 +585,10 @@ class FileIndexController
 
                 self::sortFileEntries($files, $sortBy, $sortOrder);
             } catch (\Exception $e) {
-                $errors[] = 'Error reading directory: ' . $e->getMessage();
+                $readError = 'Не удалось прочитать папку. Проверьте права доступа.';
             }
         } else {
-            $errors[] = 'Directory does not exist or is not accessible: ' . $currentFullPath;
+            $readError = 'Папка не найдена или недоступна.';
         }
 
         $pinnedDirectories = $fileIndexManager->getPinnedDirectories();
@@ -590,6 +598,7 @@ class FileIndexController
             'currentPath' => $currentPath,
             'currentFullPath' => $currentFullPath,
             'breadcrumbs' => $breadcrumbs,
+            'readError' => $readError,
             'files' => $files,
             'errors' => $errors,
             'searchQuery' => $searchQuery,
@@ -665,7 +674,7 @@ class FileIndexController
         $dirName = (string)($_POST['dirName'] ?? '');
 
         try {
-            $dirName = self::validateSinglePathSegment($dirName, 'Directory name');
+            $dirName = self::validateSinglePathSegment($dirName, 'Название папки');
             $parentSegments = PathGuard::toSegmentsAllowEmpty($parentPath);
         } catch (\InvalidArgumentException $e) {
             self::redirectWithError($redirectUrl, $e->getMessage());
@@ -676,19 +685,19 @@ class FileIndexController
         $parentFullPath = PathGuard::joinCatalog($catalogPath, $parentSegments);
 
         if (!is_dir($parentFullPath)) {
-            self::redirectWithError($redirectUrl, 'Parent directory not found');
+            self::redirectWithError($redirectUrl, 'Родительская папка не найдена.');
         }
         if (!self::isDirectoryWritableForOperation($parentFullPath)) {
-            self::redirectWithError($redirectUrl, 'Parent directory is not writable');
+            self::redirectWithError($redirectUrl, 'Нет прав на запись в родительскую папку.');
         }
         if (file_exists($targetFullPath)) {
-            self::redirectWithError($redirectUrl, 'Directory already exists');
+            self::redirectWithError($redirectUrl, 'Папка с таким названием уже существует.');
         }
 
         if (!@mkdir($targetFullPath, 0775, false)) {
             $lastError = error_get_last();
             $reason = $lastError['message'] ?? 'unknown error';
-            self::redirectWithError($redirectUrl, 'Failed to create directory: ' . $reason);
+            self::redirectWithError($redirectUrl, 'Не удалось создать папку. ' . $reason);
         }
 
         header('Location: ' . $redirectUrl);
@@ -707,18 +716,18 @@ class FileIndexController
 
         $path = trim($path);
         if ($path === '') {
-            self::redirectWithError($redirectUrl, 'Directory path is required');
+            self::redirectWithError($redirectUrl, 'Не указан путь к папке.');
         }
 
         try {
             $segments = PathGuard::toSegments($path);
-            $newName = self::validateSinglePathSegment($newName, 'New directory name');
+            $newName = self::validateSinglePathSegment($newName, 'Новое название папки');
         } catch (\InvalidArgumentException $e) {
             self::redirectWithError($redirectUrl, $e->getMessage());
         }
 
         if (count($segments) === 0) {
-            self::redirectWithError($redirectUrl, 'Cannot rename catalog root');
+            self::redirectWithError($redirectUrl, 'Нельзя переименовать корень каталога.');
         }
 
         $oldRelativePath = PathGuard::segmentsToRelativePath($segments);
@@ -731,19 +740,19 @@ class FileIndexController
         $newFullPath = PathGuard::joinCatalog($catalogPath, $newSegments);
 
         if (!file_exists($oldFullPath)) {
-            self::redirectWithError($redirectUrl, 'Directory not found');
+            self::redirectWithError($redirectUrl, 'Папка не найдена.');
         }
         if (!is_dir($oldFullPath)) {
-            self::redirectWithError($redirectUrl, 'Path is not a directory');
+            self::redirectWithError($redirectUrl, 'Путь не ведёт к папке.');
         }
         if (file_exists($newFullPath)) {
-            self::redirectWithError($redirectUrl, 'Target name already exists');
+            self::redirectWithError($redirectUrl, 'Это название уже занято.');
         }
 
         if (!@rename($oldFullPath, $newFullPath)) {
             $lastError = error_get_last();
             $reason = $lastError['message'] ?? 'unknown error';
-            self::redirectWithError($redirectUrl, 'Failed to rename directory: ' . $reason);
+            self::redirectWithError($redirectUrl, 'Не удалось переименовать папку. ' . $reason);
         }
 
         $newRelativePath = PathGuard::segmentsToRelativePath($newSegments);
@@ -770,15 +779,15 @@ class FileIndexController
 
         $targetDir = PathGuard::joinCatalog($catalogPath, $dirSegments);
         if (!is_dir($targetDir)) {
-            self::redirectWithError($redirectUrl, 'Target directory not found');
+            self::redirectWithError($redirectUrl, 'Папка назначения не найдена.');
         }
         if (!self::isDirectoryWritableForOperation($targetDir)) {
-            self::redirectWithError($redirectUrl, 'Target directory is not writable');
+            self::redirectWithError($redirectUrl, 'Нет прав на запись в папку назначения.');
         }
 
         $fileUploadsEnabled = filter_var(ini_get('file_uploads'), FILTER_VALIDATE_BOOL, FILTER_NULL_ON_FAILURE);
         if ($fileUploadsEnabled === false) {
-            self::redirectWithError($redirectUrl, 'File uploads are disabled on the server (file_uploads=Off)');
+            self::redirectWithError($redirectUrl, 'Загрузка файлов отключена на сервере (file_uploads=Off).');
         }
 
         if (!isset($_FILES['file'])) {
@@ -789,27 +798,27 @@ class FileIndexController
             if ($postMaxBytes > 0 && $contentLength > $postMaxBytes) {
                 self::redirectWithError(
                     $redirectUrl,
-                    'Upload failed: request body too large for server (post_max_size=' . ini_get('post_max_size') . ')'
+                    'Превышен лимит загрузки на сервере (post_max_size=' . ini_get('post_max_size') . ')'
                 );
             }
 
             if ($contentType !== '' && !str_starts_with(strtolower($contentType), 'multipart/form-data')) {
-                self::redirectWithError($redirectUrl, 'Upload failed: form must use multipart/form-data');
+                self::redirectWithError($redirectUrl, 'Для загрузки файла требуется multipart/form-data.');
             }
 
-            self::redirectWithError($redirectUrl, 'No file uploaded');
+            self::redirectWithError($redirectUrl, 'Выберите файл для загрузки.');
         }
 
         $upload = $_FILES['file'];
         $err = (int)($upload['error'] ?? UPLOAD_ERR_NO_FILE);
         if ($err !== UPLOAD_ERR_OK) {
             $msg = match ($err) {
-                UPLOAD_ERR_INI_SIZE, UPLOAD_ERR_FORM_SIZE => 'Uploaded file is too large',
-                UPLOAD_ERR_PARTIAL => 'File upload was incomplete',
-                UPLOAD_ERR_NO_FILE => 'No file uploaded',
-                UPLOAD_ERR_NO_TMP_DIR => 'Missing temporary folder on server',
-                UPLOAD_ERR_CANT_WRITE => 'Failed to write uploaded file',
-                UPLOAD_ERR_EXTENSION => 'Upload blocked by server extension',
+                UPLOAD_ERR_INI_SIZE, UPLOAD_ERR_FORM_SIZE => 'Слишком большой файл.',
+                UPLOAD_ERR_PARTIAL => 'Файл загружен не полностью.',
+                UPLOAD_ERR_NO_FILE => 'Выберите файл для загрузки.',
+                UPLOAD_ERR_NO_TMP_DIR => 'На сервере нет временной папки.',
+                UPLOAD_ERR_CANT_WRITE => 'Не удалось записать файл.',
+                UPLOAD_ERR_EXTENSION => 'Загрузка заблокирована расширением сервера.',
                 default => 'File upload failed',
             };
             self::redirectWithError($redirectUrl, $msg);
@@ -820,24 +829,24 @@ class FileIndexController
         $safeName = basename($origName);
 
         try {
-            $safeName = self::validateSinglePathSegment($safeName, 'File name');
+            $safeName = self::validateSinglePathSegment($safeName, 'Имя файла');
         } catch (\InvalidArgumentException $e) {
             self::redirectWithError($redirectUrl, $e->getMessage());
         }
 
         $destFullPath = PathGuard::joinCatalog($catalogPath, array_merge($dirSegments, [$safeName]));
         if (file_exists($destFullPath)) {
-            self::redirectWithError($redirectUrl, 'File already exists');
+            self::redirectWithError($redirectUrl, 'Файл с этим именем уже существует.');
         }
 
         if (!is_uploaded_file($tmpName)) {
-            self::redirectWithError($redirectUrl, 'Invalid upload');
+            self::redirectWithError($redirectUrl, 'Не удалось проверить загруженный файл.');
         }
 
         if (!@move_uploaded_file($tmpName, $destFullPath)) {
             $lastError = error_get_last();
             $reason = $lastError['message'] ?? 'unknown error';
-            self::redirectWithError($redirectUrl, 'Failed to save uploaded file: ' . $reason);
+            self::redirectWithError($redirectUrl, 'Не удалось сохранить файл. ' . $reason);
         }
 
         header('Location: ' . $redirectUrl);
@@ -856,16 +865,16 @@ class FileIndexController
         $redirectUrl = self::buildRedirectUrl($returnPath);
 
         if ($url === '') {
-            self::redirectWithError($redirectUrl, 'Download URL is required');
+            self::redirectWithError($redirectUrl, 'Укажите ссылку для скачивания.');
         }
 
         if (!filter_var($url, FILTER_VALIDATE_URL)) {
-            self::redirectWithError($redirectUrl, 'Invalid download URL');
+            self::redirectWithError($redirectUrl, 'Проверьте ссылку для скачивания.');
         }
 
         $scheme = strtolower((string)parse_url($url, PHP_URL_SCHEME));
         if (!in_array($scheme, ['http', 'https'], true)) {
-            self::redirectWithError($redirectUrl, 'Only HTTP/HTTPS URLs are supported');
+            self::redirectWithError($redirectUrl, 'Поддерживаются только ссылки HTTP и HTTPS.');
         }
 
         try {
@@ -876,10 +885,10 @@ class FileIndexController
 
         $targetDir = PathGuard::joinCatalog($catalogPath, $targetSegments);
         if (!is_dir($targetDir)) {
-            self::redirectWithError($redirectUrl, 'Target directory not found');
+            self::redirectWithError($redirectUrl, 'Папка назначения не найдена.');
         }
         if (!self::isDirectoryWritableForOperation($targetDir)) {
-            self::redirectWithError($redirectUrl, 'Target directory is not writable');
+            self::redirectWithError($redirectUrl, 'Нет прав на запись в папку назначения.');
         }
 
         $queue = new DownloadQueueManager();
@@ -887,7 +896,7 @@ class FileIndexController
 
         $this->triggerDownloadQueueProcessor();
 
-        header('Location: /file-index/download-jobs');
+        header('Location: /file-index/download-jobs' . self::catalogQuery($returnPath, $_POST));
         exit;
     }
 
@@ -900,6 +909,7 @@ class FileIndexController
 
         return [
             'jobs' => $jobs,
+            'backUrl' => '/file-index' . self::catalogQuery((string)($_GET['path'] ?? ''), $_GET),
         ];
     }
 
@@ -954,14 +964,14 @@ class FileIndexController
 
         try {
             $dirSegments = PathGuard::toSegmentsAllowEmpty($targetPath);
-            $safeName = self::validateSinglePathSegment(basename($fileName), 'File name');
+            $safeName = self::validateSinglePathSegment(basename($fileName), 'Имя файла');
         } catch (\InvalidArgumentException $e) {
             self::jsonResponse(['ok' => false, 'error' => $e->getMessage()], 400);
         }
 
         $sizeInt = (int)$fileSize;
         if ($sizeInt <= 0) {
-            self::jsonResponse(['ok' => false, 'error' => 'Invalid file size'], 400);
+            self::jsonResponse(['ok' => false, 'error' => 'Недопустимый размер файла.'], 400);
         }
 
         $chunkSizeInt = (int)$chunkSize;
@@ -992,10 +1002,10 @@ class FileIndexController
 
         $targetDir = PathGuard::joinCatalog($catalogPath, $dirSegments);
         if (!is_dir($targetDir)) {
-            self::jsonResponse(['ok' => false, 'error' => 'Target directory not found'], 404);
+            self::jsonResponse(['ok' => false, 'error' => 'Папка назначения не найдена.'], 404);
         }
         if (!self::isDirectoryWritableForOperation($targetDir)) {
-            self::jsonResponse(['ok' => false, 'error' => 'Target directory is not writable'], 403);
+            self::jsonResponse(['ok' => false, 'error' => 'Нет прав на запись в папку назначения.'], 403);
         }
 
         $uploadId = sha1(
@@ -1138,7 +1148,7 @@ class FileIndexController
                 UPLOAD_ERR_INI_SIZE, UPLOAD_ERR_FORM_SIZE => 'Uploaded chunk is too large (upload_max_filesize=' . ini_get('upload_max_filesize') . ', post_max_size=' . ini_get('post_max_size') . ')',
                 UPLOAD_ERR_PARTIAL => 'Chunk upload was incomplete',
                 UPLOAD_ERR_NO_FILE => 'Missing chunk file',
-                UPLOAD_ERR_NO_TMP_DIR => 'Missing temporary folder on server',
+                UPLOAD_ERR_NO_TMP_DIR => 'На сервере нет временной папки.',
                 UPLOAD_ERR_CANT_WRITE => 'Failed to write uploaded chunk',
                 UPLOAD_ERR_EXTENSION => 'Chunk upload blocked by server extension',
                 default => 'Chunk upload failed',
@@ -1180,7 +1190,7 @@ class FileIndexController
         if (!@move_uploaded_file($tmpName, $chunkPath)) {
             $lastError = error_get_last();
             $reason = $lastError['message'] ?? 'unknown error';
-            self::jsonResponse(['ok' => false, 'error' => 'Failed to store chunk: ' . $reason], 500);
+            self::jsonResponse(['ok' => false, 'error' => 'Не удалось сохранить часть файла. ' . $reason], 500);
         }
 
         self::jsonResponse(['ok' => true, 'uploadId' => $uploadId, 'chunkIndex' => $chunkIndexInt]);
@@ -1220,22 +1230,22 @@ class FileIndexController
 
         try {
             $dirSegments = PathGuard::toSegmentsAllowEmpty($targetPath);
-            $safeName = self::validateSinglePathSegment($fileName, 'File name');
+            $safeName = self::validateSinglePathSegment($fileName, 'Имя файла');
         } catch (\InvalidArgumentException $e) {
             self::jsonResponse(['ok' => false, 'error' => $e->getMessage()], 400);
         }
 
         $targetDir = PathGuard::joinCatalog($catalogPath, $dirSegments);
         if (!is_dir($targetDir)) {
-            self::jsonResponse(['ok' => false, 'error' => 'Target directory not found'], 404);
+            self::jsonResponse(['ok' => false, 'error' => 'Папка назначения не найдена.'], 404);
         }
         if (!self::isDirectoryWritableForOperation($targetDir)) {
-            self::jsonResponse(['ok' => false, 'error' => 'Target directory is not writable'], 403);
+            self::jsonResponse(['ok' => false, 'error' => 'Нет прав на запись в папку назначения.'], 403);
         }
 
         $destPath = PathGuard::joinCatalog($catalogPath, array_merge($dirSegments, [$safeName]));
         if (file_exists($destPath)) {
-            self::jsonResponse(['ok' => false, 'error' => 'File already exists'], 409);
+            self::jsonResponse(['ok' => false, 'error' => 'Файл с этим именем уже существует.'], 409);
         }
 
         // Validate all chunks exist.
@@ -1247,13 +1257,13 @@ class FileIndexController
             }
         }
         if (count($missing) > 0) {
-            self::jsonResponse(['ok' => false, 'error' => 'Missing chunks', 'missing' => $missing], 409);
+            self::jsonResponse(['ok' => false, 'error' => 'Не все части файла загружены.', 'missing' => $missing], 409);
         }
 
         // Assemble.
         $out = @fopen($destPath, 'wb');
         if (!$out) {
-            self::jsonResponse(['ok' => false, 'error' => 'Failed to create destination file'], 500);
+            self::jsonResponse(['ok' => false, 'error' => 'Не удалось создать файл.'], 500);
         }
 
         $written = 0;
@@ -1263,7 +1273,7 @@ class FileIndexController
             if (!$in) {
                 fclose($out);
                 @unlink($destPath);
-                self::jsonResponse(['ok' => false, 'error' => 'Failed to read chunk ' . $i], 500);
+                self::jsonResponse(['ok' => false, 'error' => 'Не удалось прочитать часть файла ' . $i], 500);
             }
 
             while (!feof($in)) {
@@ -1272,7 +1282,7 @@ class FileIndexController
                     fclose($in);
                     fclose($out);
                     @unlink($destPath);
-                    self::jsonResponse(['ok' => false, 'error' => 'Failed while reading chunk ' . $i], 500);
+                    self::jsonResponse(['ok' => false, 'error' => 'Ошибка чтения части файла ' . $i], 500);
                 }
                 if ($buf === '') {
                     break;
@@ -1282,7 +1292,7 @@ class FileIndexController
                     fclose($in);
                     fclose($out);
                     @unlink($destPath);
-                    self::jsonResponse(['ok' => false, 'error' => 'Failed while writing destination file'], 500);
+                    self::jsonResponse(['ok' => false, 'error' => 'Ошибка записи файла.'], 500);
                 }
                 $written += $w;
             }
@@ -1293,7 +1303,7 @@ class FileIndexController
 
         if ($written !== $fileSize) {
             @unlink($destPath);
-            self::jsonResponse(['ok' => false, 'error' => 'Assembled file size mismatch', 'written' => $written, 'expected' => $fileSize], 500);
+            self::jsonResponse(['ok' => false, 'error' => 'Размер полученного файла отличается от исходного.', 'written' => $written, 'expected' => $fileSize], 500);
         }
 
         // Cleanup chunks + meta.
@@ -1374,13 +1384,13 @@ class FileIndexController
 
         if (!file_exists($fullPath)) {
             http_response_code(404);
-            echo 'Directory not found';
+            echo 'Папка не найдена.';
             exit;
         }
 
         if (!is_dir($fullPath)) {
             http_response_code(400);
-            echo 'Path is not a directory';
+            echo 'Путь не ведёт к папке.';
             exit;
         }
 
@@ -2156,7 +2166,7 @@ class FileIndexController
         $parentDir = dirname($nfoFullPath);
         if (!is_dir($parentDir) || !self::isDirectoryWritableForOperation($parentDir)) {
             http_response_code(403);
-            echo json_encode(['ok' => false, 'error' => 'Target directory is not writable']);
+            echo json_encode(['ok' => false, 'error' => 'Нет прав на запись в папку назначения.']);
             exit;
         }
 

@@ -1,5 +1,5 @@
 <?php
-$buildFileIndexUrl = static function (string $path = '', array $overrides = []) use ($searchQuery, $sortBy, $sortOrder): string {
+$buildFileIndexUrl = static function (string $path = '', array $overrides = [], string $base = '/file-index') use ($searchQuery, $sortBy, $sortOrder): string {
     $params = [
         'path' => $path !== '' ? $path : null,
         'q' => $searchQuery !== '' ? $searchQuery : null,
@@ -9,508 +9,208 @@ $buildFileIndexUrl = static function (string $path = '', array $overrides = []) 
     $params = array_merge($params, $overrides);
     $params = array_filter($params, static fn ($value): bool => $value !== null && $value !== '');
 
-    return '/file-index' . ($params ? '?' . http_build_query($params) : '');
+    return $base . ($params ? '?' . http_build_query($params) : '');
 };
-$nextNameSortOrder = $sortBy === 'name' && $sortOrder === 'asc' ? 'desc' : 'asc';
-$nextDateSortOrder = $sortBy === 'date' && $sortOrder === 'asc' ? 'desc' : 'asc';
+$escape = static fn(string $text): string => htmlspecialchars($text, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+$icon = static fn(string $id): string => '<svg class="icon" aria-hidden="true"><use href="/web/icons.svg#' . $id . '"/></svg>';
+$countLabel = static function (int $count, string $one, string $few, string $many): string {
+    $word = match (true) {
+        $count % 100 >= 11 && $count % 100 <= 14 => $many,
+        $count % 10 === 1 => $one,
+        $count % 10 >= 2 && $count % 10 <= 4 => $few,
+        default => $many,
+    };
+    return $count . ' ' . $word;
+};
+$currentUrl = $buildFileIndexUrl($currentPath);
+$sortUrl = static fn(string $key): string => $escape($buildFileIndexUrl($currentPath, [
+    'sort' => $key,
+    'order' => $key === $sortBy && $sortOrder === 'asc' ? 'desc' : 'asc',
+]));
+$arrow = $sortOrder === 'asc' ? '↑' : '↓';
+require __DIR__ . '/file_toolbar.html.php';
 ?>
-<div class="row">
-    <div class="col-12">
-        <div class="d-flex justify-content-between align-items-center mb-3">
-            <h2>File Index</h2>
-            <div>
-                <a href="/file-index/download?path=<?= urlencode($currentPath ?? '') ?>" 
-                   class="btn btn-outline-success btn-sm me-2 download-btn"
-                   onclick="showDownloadProgress(this)">
-                    📦 Download Current Directory
-                </a>
-                <a href="<?= htmlspecialchars($buildFileIndexUrl($currentPath ?? '')) ?>"
-                   class="btn btn-outline-primary btn-sm">
-                    🔄 Refresh
-                </a>
-            </div>
-        </div>
-        
-        <!-- Breadcrumb Navigation -->
-        <nav aria-label="breadcrumb" class="mb-3">
-            <ol class="breadcrumb">
-                <?php foreach ($breadcrumbs as $index => $crumb): ?>
-                    <?php if ($index === count($breadcrumbs) - 1): ?>
-                        <li class="breadcrumb-item active" aria-current="page">
-                            <?= htmlspecialchars($crumb['name']) ?>
-                        </li>
-                    <?php else: ?>
-                        <li class="breadcrumb-item">
-                            <a href="<?= htmlspecialchars($buildFileIndexUrl($crumb['path'])) ?>">
-                                <?= htmlspecialchars($crumb['name']) ?>
-                            </a>
-                        </li>
-                    <?php endif; ?>
-                <?php endforeach; ?>
-            </ol>
-        </nav>
-        
-        <?php if (!empty($currentPath)): ?>
-            <div class="mb-3">
-                <?php
-                // Calculate parent path
-                $pathParts = explode('/', $currentPath);
-                array_pop($pathParts);
-                $parentPath = implode('/', $pathParts);
-                ?>
-                <a href="<?= htmlspecialchars($buildFileIndexUrl($parentPath)) ?>"
-                   class="btn btn-outline-secondary btn-sm">
-                    ⬆️ Parent Directory
-                </a>
-            </div>
-        <?php endif; ?>
-        
-        <p class="text-muted">
-            Current Path: <code class="file-name-wrap"><?= htmlspecialchars($currentFullPath ?? $catalogPath) ?></code>
-        </p>
 
-        <form action="/file-index" method="GET" class="card card-body mb-3">
-            <?php if (!empty($currentPath)): ?>
-                <input type="hidden" name="path" value="<?= htmlspecialchars($currentPath) ?>">
-            <?php endif; ?>
-            <div class="row g-2 align-items-end">
-                <div class="col-12 col-lg-9">
-                    <label for="fileSearchQuery" class="form-label mb-1">Search files by name</label>
-                    <input type="search"
-                           class="form-control"
-                           id="fileSearchQuery"
-                           name="q"
-                           value="<?= htmlspecialchars($searchQuery) ?>"
-                           placeholder="Search in this directory and subdirectories"
-                           autocomplete="off">
-                </div>
-                <input type="hidden" name="sort" value="<?= htmlspecialchars($sortBy) ?>">
-                <input type="hidden" name="order" value="<?= htmlspecialchars($sortOrder) ?>">
-                <div class="col-12 col-lg-3 d-flex gap-2">
-                    <button type="submit" class="btn btn-primary flex-grow-1">🔎 Search</button>
-                    <?php if ($isSearchActive): ?>
-                        <a href="<?= htmlspecialchars($buildFileIndexUrl($currentPath ?? '', ['q' => null])) ?>"
-                           class="btn btn-outline-secondary"
-                           aria-label="Clear search"
-                           title="Clear search">✕</a>
-                    <?php endif; ?>
-                </div>
-            </div>
-            <?php if ($isSearchActive): ?>
-                <div class="form-text mt-2">
-                    Searching recursively from the current directory for <strong><?= htmlspecialchars($searchQuery) ?></strong>.
-                </div>
-            <?php endif; ?>
-        </form>
-
-        <div class="card mb-3">
-            <div class="card-body">
-                <div class="row g-2 align-items-start">
-                    <div class="col-12 col-lg-6">
-                        <form action="/file-index/dir/create" method="POST" class="row g-2">
-                            <div class="col-12">
-                                <label class="form-label mb-1">Create directory</label>
-                            </div>
-                            <div class="col-8">
-                                <input type="text" class="form-control" name="dirName" placeholder="New folder name" autocomplete="off" required>
-                                <input type="hidden" name="parentPath" value="<?= htmlspecialchars($currentPath ?? '') ?>">
-                                <input type="hidden" name="returnPath" value="<?= htmlspecialchars($currentPath ?? '') ?>">
-                            </div>
-                            <div class="col-4">
-                                <button type="submit" class="btn btn-primary w-100">📁 Create</button>
-                            </div>
-                        </form>
-                    </div>
-
-                    <div class="col-12 col-lg-6">
-                        <form action="/file-index/upload" method="POST" enctype="multipart/form-data" class="row g-2">
-                            <div class="col-12">
-                                <label class="form-label mb-1">Upload file</label>
-                            </div>
-                            <div class="col-8">
-                                <input type="file" class="form-control" name="file" id="chunkUploadFile" multiple required>
-                                <input type="hidden" name="targetPath" id="chunkUploadTargetPath" value="<?= htmlspecialchars($currentPath ?? '') ?>">
-                                <input type="hidden" name="returnPath" id="chunkUploadReturnPath" value="<?= htmlspecialchars($currentPath ?? '') ?>">
-                            </div>
-                            <div class="col-4">
-                                <button type="submit" class="btn btn-success w-100" id="chunkUploadBtn">⬆️ Upload</button>
-                            </div>
-
-                            <div class="col-12">
-                                <div class="alert alert-danger d-none mb-2" id="chunkUploadError"></div>
-                                <div class="small text-muted d-none" id="chunkUploadStatus"></div>
-                                <div class="progress d-none" style="height: 10px;" id="chunkUploadProgressWrap">
-                                    <div class="progress-bar" role="progressbar" style="width: 0%;" aria-valuenow="0" aria-valuemin="0" aria-valuemax="100" id="chunkUploadProgressBar"></div>
-                                </div>
-                                <div class="small text-muted d-none" id="chunkUploadHint">Chunked upload with resume is enabled.</div>
-                            </div>
-                        </form>
-                    </div>
-
-                    <div class="col-12">
-                        <form action="/file-index/download-url" method="POST" class="row g-2">
-                            <div class="col-12">
-                                <label class="form-label mb-1">Download from URL (aria2c, fallback wget)</label>
-                            </div>
-                            <div class="col-12 col-lg-10">
-                                <input type="url" class="form-control" name="url" placeholder="https://example.com/file.zip" autocomplete="off" required>
-                                <input type="hidden" name="targetPath" value="<?= htmlspecialchars($currentPath ?? '') ?>">
-                                <input type="hidden" name="returnPath" value="<?= htmlspecialchars($currentPath ?? '') ?>">
-                            </div>
-                            <div class="col-12 col-lg-2">
-                                <button type="submit" class="btn btn-outline-success w-100">⬇️ Download</button>
-                            </div>
-                            <div class="col-12 col-lg-2">
-                                <a href="/file-index/download-jobs" class="btn btn-outline-secondary w-100">📋 Queue</a>
-                            </div>
-                        </form>
-                    </div>
-                </div>
-            </div>
-        </div>
-        
-        <?php if (!empty($pinnedDirectories)): ?>
-            <div class="card mb-3 border-warning">
-                <div class="card-header bg-warning bg-opacity-25">
-                    <strong>📌 Pinned Directories</strong>
-                </div>
-                <div class="card-body p-2">
-                    <div class="d-flex flex-wrap gap-2">
-                        <?php foreach ($pinnedDirectories as $pinnedDir): ?>
-                            <div class="btn-group" role="group">
-                                <a href="<?= htmlspecialchars($buildFileIndexUrl($pinnedDir['path'], ['q' => null])) ?>"
-                                   class="btn btn-outline-warning btn-sm">
-                                    📁 <?= htmlspecialchars($pinnedDir['name']) ?>
-                                </a>
-                                <form action="/file-index/unpin" method="POST" class="d-inline">
-                                    <input type="hidden" name="path" value="<?= htmlspecialchars($pinnedDir['path']) ?>">
-                                    <input type="hidden" name="returnPath" value="<?= htmlspecialchars($currentPath ?? '') ?>">
-                                    <button type="submit" class="btn btn-outline-danger btn-sm" title="Unpin directory">
-                                        ✕
-                                    </button>
-                                </form>
-                            </div>
-                        <?php endforeach; ?>
-                    </div>
-                </div>
-            </div>
-        <?php endif; ?>
-
-        <?php if (!empty($errors)): ?>
-            <div class="alert alert-danger">
-                <h5>Errors:</h5>
-                <ul class="mb-0">
-                    <?php foreach ($errors as $error): ?>
-                        <li><?= htmlspecialchars($error) ?></li>
-                    <?php endforeach; ?>
-                </ul>
-            </div>
-        <?php endif; ?>
-        
-        <?php if (!empty($files)): ?>
-            <div class="sticky-top d-flex flex-wrap gap-2 align-items-center bg-body border border-bottom-0 rounded-top px-2 py-2">
-                <?php if (!$isSearchActive): ?>
-                    <span class="badge bg-primary"><?= $totalDirs ?> directories</span>
-                <?php endif; ?>
-                <span class="badge bg-secondary"><?= $totalFiles ?> files</span>
-                <div class="ms-auto d-flex gap-2 align-items-center">
-                    <button type="button" class="btn btn-sm btn-outline-secondary" id="clearSelection" hidden>Clear</button>
-                    <button type="button" class="btn btn-sm btn-outline-danger" id="deleteSelected"
-                            data-bs-toggle="modal" data-bs-target="#deleteSelectedModal" disabled>
-                        Delete selected (<span id="selectedCount" aria-live="polite">0</span>)
-                    </button>
-                </div>
-            </div>
-            
-            <div class="table-responsive">
-                <table class="table table-striped table-hover file-table">
-                    <thead class="table-dark">
-                        <tr>
-                            <th scope="col" class="text-center">
-                                <input class="form-check-input" type="checkbox" id="selectAllFiles" autocomplete="off"
-                                       aria-label="Select all listed items" title="Select all listed items">
-                            </th>
-                            <th class="d-none d-sm-table-cell">Type</th>
-                            <th>
-                                <a href="<?= htmlspecialchars($buildFileIndexUrl($currentPath ?? '', ['sort' => 'name', 'order' => $nextNameSortOrder])) ?>"
-                                   class="text-white text-decoration-none d-inline-flex align-items-center gap-1"
-                                   aria-label="Sort by name <?= $nextNameSortOrder === 'asc' ? 'ascending' : 'descending' ?>"
-                                   title="Sort by name <?= $nextNameSortOrder === 'asc' ? 'ascending' : 'descending' ?>">
-                                    Name
-                                    <span aria-hidden="true"><?= $sortBy === 'name' ? ($sortOrder === 'asc' ? '↑' : '↓') : '↕' ?></span>
-                                </a>
-                            </th>
-                            <th class="d-none d-sm-table-cell">Size</th>
-                            <th>
-                                <a href="<?= htmlspecialchars($buildFileIndexUrl($currentPath ?? '', ['sort' => 'date', 'order' => $nextDateSortOrder])) ?>"
-                                   class="text-white text-decoration-none d-inline-flex align-items-center gap-1"
-                                   aria-label="Sort by modified date <?= $nextDateSortOrder === 'asc' ? 'ascending' : 'descending' ?>"
-                                   title="Sort by modified date <?= $nextDateSortOrder === 'asc' ? 'ascending' : 'descending' ?>">
-                                    Modified
-                                    <span aria-hidden="true"><?= $sortBy === 'date' ? ($sortOrder === 'asc' ? '↑' : '↓') : '↕' ?></span>
-                                </a>
-                            </th>
-                            <th class="d-none d-sm-table-cell">Actions</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <?php foreach ($files as $file): ?>
-                            <tr>
-                                <td class="text-center file-select-cell">
-                                    <input class="form-check-input file-select" type="checkbox" autocomplete="off"
-                                           value="<?= str_replace("\r", '&#13;', htmlspecialchars($file['path'], ENT_QUOTES)) ?>"
-                                           data-is-dir="<?= $file['isDir'] ? '1' : '0' ?>"
-                                           aria-label="Select <?= htmlspecialchars($file['path']) ?>">
-                                </td>
-                                <td class="file-type-cell">
-                                    <?php if ($file['isDir']): ?>
-                                        <i class="text-warning">📁</i> 
-                                        <span class="badge bg-warning text-dark">
-                                            <?= $file['isNavigable'] ? 'DIR' : 'DIR (restricted)' ?>
-                                        </span>
-                                    <?php else: ?>
-                                        <?php
-                                        $extension = strtolower(pathinfo($file['name'], PATHINFO_EXTENSION));
-                                        $icon = match($file['mediaType'] ?? null) {
-                                            'audio' => '🎵',
-                                            'video' => '🎬',
-                                            default => match($extension) {
-                                                'txt', 'md', 'readme' => '📄',
-                                                'jpg', 'jpeg', 'png', 'gif', 'bmp' => '🖼️',
-                                                'pdf' => '📕',
-                                                'doc', 'docx' => '📘',
-                                                'xls', 'xlsx' => '📗',
-                                                'ppt', 'pptx' => '📙',
-                                                'zip', 'rar', '7z', 'tar', 'gz' => '📦',
-                                                'php', 'js', 'html', 'css', 'py', 'java', 'cpp', 'c' => '💻',
-                                                default => '📄'
-                                            }
-                                        };
-                                        ?>
-                                        <i><?= $icon ?></i> <span class="badge bg-info text-dark"><?= htmlspecialchars(strtoupper($extension ?: 'FILE')) ?></span>
-                                    <?php endif; ?>
-                                </td>
-                                <td class="file-name-cell">
-                                    <span class="fw-medium file-name-wrap">
-                                        <?php if ($file['isDir'] && $file['isNavigable']): ?>
-                                            <a href="<?= htmlspecialchars($buildFileIndexUrl($file['path'], ['q' => null])) ?>"
-                                               class="text-decoration-none">
-                                                <?= htmlspecialchars($file['name']) ?>
-                                            </a>
-                                        <?php else: ?>
-                                            <?= htmlspecialchars($file['name']) ?>
-                                        <?php endif; ?>
-                                    </span>
-                                    <?php if ($isSearchActive): ?>
-                                        <?php
-                                        $resultDirPath = $file['isDir'] ? $file['path'] : dirname($file['path']);
-                                        if ($resultDirPath === '.' || $resultDirPath === '/') {
-                                            $resultDirPath = '';
-                                        }
-                                        $resultDirectory = $resultDirPath === '' ? 'Root' : $resultDirPath;
-                                        ?>
-                                        <div class="small text-muted text-break">📂 <a href="<?= htmlspecialchars($buildFileIndexUrl($resultDirPath, ['q' => null])) ?>" class="text-muted" title="Open directory"><?= htmlspecialchars($resultDirectory) ?></a></div>
-                                    <?php endif; ?>
-                                    <?php if (!$file['isDir']): ?>
-                                        <?php
-                                        $nameExt = strtolower(pathinfo($file['name'], PATHINFO_EXTENSION));
-                                        $isMediaFileForProgress = in_array(($file['mediaType'] ?? null), ['video', 'audio'], true);
-                                        ?>
-                                        <?php if ($isMediaFileForProgress): ?>
-                                            <div class="small text-muted file-media-progress d-none" data-media-progress-path="<?= htmlspecialchars($file['path']) ?>">▶ Progress: <span class="file-media-progress-percent">0%</span></div>
-                                        <?php endif; ?>
-                                    <?php endif; ?>
-                                </td>
-                                <td class="file-size-cell">
-                                    <?php if (!$file['isDir'] && $file['size'] > 0): ?>
-                                        <?php
-                                        $size = $file['size'];
-                                        $units = ['B', 'KB', 'MB', 'GB'];
-                                        $unitIndex = 0;
-                                        while ($size >= 1024 && $unitIndex < count($units) - 1) {
-                                            $size /= 1024;
-                                            $unitIndex++;
-                                        }
-                                        echo number_format($size, 1) . ' ' . $units[$unitIndex];
-                                        ?>
-                                    <?php else: ?>
-                                        <span class="text-muted">-</span>
-                                    <?php endif; ?>
-                                </td>
-                                <td class="small file-date-cell">
-                                    <?= date('Y-m-d H:i:s', $file['modified']) ?>
-                                </td>
-                                <td class="file-actions-cell">
-                                    <div class="d-inline-flex align-items-center flex-wrap gap-1 file-actions">
-                                    <?php if ($file['isDir']): ?>
-                                        <?php $isPinned = isset($pinnedPaths[$file['path']]); ?>
-                                        <?php if ($file['isNavigable']): ?>
-                                            <button type="button"
-                                                    class="btn btn-sm btn-outline-secondary btn-icon btn-override-media-info"
-                                                    data-media-path="<?= htmlspecialchars($file['path']) ?>"
-                                                    data-media-name="<?= htmlspecialchars($file['name']) ?>"
-                                                    data-media-is-dir="1"
-                                                    aria-label="Override media info"
-                                                    title="Override media info">
-                                                📝
-                                            </button>
-                                        <?php endif; ?>
-                                        <?php if ($isPinned): ?>
-                                            <form action="/file-index/unpin" method="POST" class="d-inline">
-                                                <input type="hidden" name="path" value="<?= htmlspecialchars($file['path']) ?>">
-                                                <input type="hidden" name="returnPath" value="<?= htmlspecialchars($currentPath ?? '') ?>">
-                                                <button type="submit" class="btn btn-sm btn-warning btn-icon" aria-label="Unpin directory" title="Unpin directory">
-                                                    📌
-                                                </button>
-                                            </form>
-                                        <?php else: ?>
-                                            <form action="/file-index/pin" method="POST" class="d-inline">
-                                                <input type="hidden" name="path" value="<?= htmlspecialchars($file['path']) ?>">
-                                                <input type="hidden" name="name" value="<?= htmlspecialchars($file['name']) ?>">
-                                                <input type="hidden" name="returnPath" value="<?= htmlspecialchars($currentPath ?? '') ?>">
-                                                <button type="submit" class="btn btn-sm btn-outline-warning btn-icon" aria-label="Pin directory" title="Pin directory">
-                                                    📌
-                                                </button>
-                                            </form>
-                                        <?php endif; ?>
-                                        <a href="/file-index/download?path=<?= urlencode($file['path']) ?>" 
-                                           class="btn btn-sm btn-outline-primary btn-icon download-btn" 
-                                           aria-label="Download directory as .tar.gz archive"
-                                           title="Download directory as .tar.gz archive"
-                                           onclick="showDownloadProgress(this)">
-                                            📦
-                                        </a>
-
-                                        <button type="button"
-                                                class="btn btn-sm btn-outline-secondary btn-icon btn-rename-dir"
-                                                data-dir-path="<?= htmlspecialchars($file['path']) ?>"
-                                                data-dir-name="<?= htmlspecialchars($file['name']) ?>"
-                                                data-return-path="<?= htmlspecialchars($currentPath ?? '') ?>"
-                                                aria-label="Rename directory"
-                                                title="Rename directory">
-                                            ✏️
-                                        </button>
-
-                                        <button type="button"
-                                                class="btn btn-sm btn-outline-danger btn-icon btn-delete-dir"
-                                                data-dir-path="<?= htmlspecialchars($file['path']) ?>"
-                                                data-dir-name="<?= htmlspecialchars($file['name']) ?>"
-                                                data-return-path="<?= htmlspecialchars($currentPath ?? '') ?>"
-                                                aria-label="Delete directory (must be empty)"
-                                                title="Delete directory (must be empty)">
-                                            🗑
-                                        </button>
-                                    <?php else: ?>
-                                        <?php
-                                        $fileExt = strtolower(pathinfo($file['name'], PATHINFO_EXTENSION));
-                                        $mediaType = (string)($file['mediaType'] ?? '');
-                                        $isPlayableVideo = $mediaType === 'video';
-                                        $isPlayableAudio = $mediaType === 'audio';
-                                        $isPlayableMedia = $isPlayableVideo || $isPlayableAudio;
-                                        $isNfoFile = ($fileExt === 'nfo');
-                                        ?>
-                                        <?php if (!$isNfoFile && $isPlayableVideo): ?>
-                                            <button type="button"
-                                                    class="btn btn-sm btn-outline-secondary btn-icon btn-override-media-info"
-                                                    data-media-path="<?= htmlspecialchars($file['path']) ?>"
-                                                    data-media-name="<?= htmlspecialchars($file['name']) ?>"
-                                                    data-media-is-dir="0"
-                                                    aria-label="Override media info"
-                                                    title="Override media info">
-                                                📝
-                                            </button>
-                                        <?php endif; ?>
-                                        <?php if ($isPlayableVideo): ?>
-                                            <button type="button"
-                                                    class="btn btn-sm btn-outline-secondary btn-icon btn-video-info"
-                                                    data-video-path="<?= htmlspecialchars($file['path']) ?>"
-                                                    data-video-name="<?= htmlspecialchars($file['name']) ?>"
-                                                    aria-label="Video info"
-                                                    title="Video info (resolution, codecs)">
-                                                ℹ️
-                                            </button>
-                                        <?php endif; ?>
-                                        <?php if ($isPlayableMedia): ?>
-                                            <button type="button"
-                                                    class="btn btn-sm btn-outline-success btn-icon btn-play-media"
-                                                    data-media-path="<?= htmlspecialchars($file['path']) ?>"
-                                                    data-media-name="<?= htmlspecialchars($file['name']) ?>"
-                                                    data-media-type="<?= htmlspecialchars($mediaType) ?>"
-                                                    aria-label="Play <?= htmlspecialchars($mediaType) ?>"
-                                                    title="Play <?= htmlspecialchars($mediaType) ?>">
-                                                ▶️
-                                            </button>
-                                        <?php endif; ?>
-                                        <a href="/file-index/download/file?path=<?= urlencode($file['path']) ?>" 
-                                           class="btn btn-sm btn-outline-success btn-icon download-btn" 
-                                           aria-label="Download file"
-                                           title="Download file"
-                                           download>
-                                            💾
-                                        </a>
-                                        <button type="button"
-                                                class="btn btn-sm btn-outline-danger btn-icon btn-delete-file"
-                                                data-file-path="<?= htmlspecialchars($file['path']) ?>"
-                                                data-file-name="<?= htmlspecialchars($file['name']) ?>"
-                                                data-return-path="<?= htmlspecialchars($currentPath ?? '') ?>"
-                                                aria-label="Delete file"
-                                                title="Delete file">
-                                            🗑
-                                        </button>
-                                    <?php endif; ?>
-                                    </div>
-                                </td>
-                            </tr>
-                        <?php endforeach; ?>
-                    </tbody>
-                </table>
-            </div>
+<?php if (!$readError && !$files): ?>
+    <div class="card card-body file-name-wrap" role="status">
+        <?php if ($isSearchActive): ?>
+            По запросу «<?= $escape($searchQuery) ?>» в этой папке и подпапках ничего не найдено.
+            <a class="mt-2" href="<?= $escape($buildFileIndexUrl($currentPath, ['q' => null])) ?>">Сбросить поиск</a>
         <?php else: ?>
-            <div class="alert alert-info">
-                <?php if ($isSearchActive): ?>
-                    No files matching <strong><?= htmlspecialchars($searchQuery) ?></strong> were found in this directory or its subdirectories.
-                <?php else: ?>
-                    No files found in the catalog directory.
-                <?php endif; ?>
-            </div>
+            Папка пуста. Используйте «Добавить», чтобы создать папку или загрузить файлы.
         <?php endif; ?>
     </div>
-</div>
-
-<script>
-function showDownloadProgress(button) {
-    const originalText = button.innerHTML;
-    const originalClass = button.className;
-    
-    // Show loading state
-    button.innerHTML = '⏳';
-    button.className = button.className.replace('btn-outline-', 'btn-');
-    button.disabled = true;
-    
-    // Reset button after a delay (in case download starts immediately)
-    setTimeout(function() {
-        button.innerHTML = originalText;
-        button.className = originalClass;
-        button.disabled = false;
-    }, 3000);
-}
-</script>
+<?php elseif (!$readError): ?>
+    <div class="file-summary sticky-top">
+        <label class="check-target">
+            <input class="form-check-input" type="checkbox" id="selectAllFiles" autocomplete="off" aria-label="Выбрать всё">
+        </label>
+        <div id="fileTotals">
+            <span>
+                <?php if (!$isSearchActive): ?>
+                    <?= $countLabel($totalDirs, 'папка', 'папки', 'папок') ?> ·
+                <?php endif; ?>
+                <?= $countLabel($totalFiles, 'файл', 'файла', 'файлов') ?>
+            </span>
+            <div class="dropdown d-md-none">
+                <button class="btn" type="button" data-bs-toggle="dropdown" aria-expanded="false">
+                    <?= $sortBy === 'name' ? 'По имени' : 'По дате' ?> <?= $arrow ?>
+                </button>
+                <div class="dropdown-menu dropdown-menu-end">
+                    <?php foreach (['name' => 'По имени', 'date' => 'По дате'] as $key => $label): ?>
+                        <a class="dropdown-item" href="<?= $sortUrl($key) ?>"><?= $label ?> <?= $key === $sortBy && $sortOrder === 'asc' ? '↓' : '↑' ?></a>
+                    <?php endforeach; ?>
+                </div>
+            </div>
+        </div>
+        <div id="selectionActions" hidden>
+            <button type="button" class="btn btn-link" id="clearSelection">Снять выбор</button>
+            <button type="button" class="btn btn-outline-danger" id="deleteSelected"
+                    data-bs-toggle="modal" data-bs-target="#deleteSelectedModal" disabled>
+                Удалить (<span id="selectedCount" aria-live="polite">0</span>)
+            </button>
+        </div>
+    </div>
+    <table class="table file-table align-middle" aria-label="Содержимое папки">
+        <thead>
+            <tr>
+                <th scope="col" class="file-select-cell"><span class="visually-hidden">Выбор</span></th>
+                <th scope="col" class="file-type-cell"><span class="visually-hidden">Тип</span></th>
+                <th scope="col" <?= $sortBy === 'name' ? 'aria-sort="' . ($sortOrder === 'asc' ? 'ascending' : 'descending') . '"' : '' ?>>
+                    <a href="<?= $sortUrl('name') ?>">Имя <?= $sortBy === 'name' ? $arrow : '↕' ?></a>
+                </th>
+                <th scope="col" class="file-size-cell">Размер</th>
+                <th scope="col" class="file-date-cell" <?= $sortBy === 'date' ? 'aria-sort="' . ($sortOrder === 'asc' ? 'ascending' : 'descending') . '"' : '' ?>>
+                    <a href="<?= $sortUrl('date') ?>">Изменено <?= $sortBy === 'date' ? $arrow : '↕' ?></a>
+                </th>
+                <th scope="col" class="file-actions-cell"><span class="visually-hidden">Действия</span></th>
+            </tr>
+        </thead>
+        <tbody>
+        <?php foreach ($files as $file): ?>
+            <?php
+            $isDir = $file['isDir'];
+            $name = $escape($file['name']);
+            $path = $escape($file['path']);
+            $media = $file['mediaType'];
+            $typeIcon = match (true) {
+                $isDir => 'folder',
+                $media === 'audio' => 'music',
+                $media === 'video' => 'video',
+                default => match (strtolower(pathinfo($file['name'], PATHINFO_EXTENSION))) {
+                    'jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'svg' => 'image',
+                    'zip', 'tar', 'gz', '7z', 'rar' => 'archive',
+                    'php', 'js', 'html', 'css', 'py', 'json' => 'code',
+                    default => 'file',
+                },
+            };
+            $isPinned = isset($pinnedPaths[$file['path']]);
+            $size = $file['size'];
+            $unit = 0;
+            while ($size >= 1024 && $unit < 4) {
+                $size /= 1024;
+                $unit++;
+            }
+            $sizeText = $isDir ? '' : number_format($size, $unit ? 1 : 0, ',', ' ') . ' ' . ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ'][$unit];
+            ?>
+            <tr>
+                <td class="file-select-cell">
+                    <label class="check-target">
+                        <input class="form-check-input file-select" type="checkbox" autocomplete="off"
+                               value="<?= str_replace("\r", '&#13;', $path) ?>" data-is-dir="<?= (int)$isDir ?>"
+                               aria-label="Выбрать <?= $path ?>">
+                    </label>
+                </td>
+                <td class="file-type-cell">
+                    <?= $icon($typeIcon) ?>
+                    <span class="visually-hidden"><?= $isDir ? 'Папка' : 'Файл' ?></span>
+                </td>
+                <td class="file-name-cell">
+                    <div class="fw-semibold file-name-wrap">
+                        <?php if ($file['isNavigable']): ?>
+                            <a href="<?= $escape($buildFileIndexUrl($file['path'], ['q' => null])) ?>"><?= $name ?></a>
+                        <?php else: ?>
+                            <?= $name ?>
+                            <?php if ($isDir): ?><small class="text-danger">Нет доступа</small><?php endif; ?>
+                        <?php endif; ?>
+                    </div>
+                    <?php if ($isSearchActive): ?>
+                        <?php $folder = dirname($file['path']) === '.' ? '' : dirname($file['path']); ?>
+                        <a class="small file-name-wrap" href="<?= $escape($buildFileIndexUrl($folder, ['q' => null])) ?>"><?= $escape($folder === '' ? $breadcrumbs[0]['name'] : $folder) ?></a>
+                    <?php endif; ?>
+                    <?php if ($media): ?>
+                        <div class="small text-secondary file-media-progress d-none" data-media-progress-path="<?= $path ?>">Прогресс <span class="file-media-progress-percent">0%</span></div>
+                    <?php endif; ?>
+                    <div class="file-meta d-md-none"><?= $isDir ? 'Папка' : $sizeText ?> · <?= date('d.m.Y', $file['modified']) ?></div>
+                </td>
+                <td class="file-size-cell d-none d-md-table-cell"><?= $sizeText ?: '—' ?></td>
+                <td class="file-date-cell d-none d-md-table-cell"><?= date('d.m.Y H:i', $file['modified']) ?></td>
+                <td class="file-actions-cell">
+                    <div class="d-flex align-items-center justify-content-end">
+                        <?php if ($media): ?>
+                            <button type="button" class="btn icon-button btn-play-media" data-media-path="<?= $path ?>"
+                                    data-media-name="<?= $name ?>" data-media-type="<?= $media ?>" aria-label="Воспроизвести <?= $name ?>">
+                                <?= $icon('play') ?>
+                            </button>
+                        <?php endif; ?>
+                        <div class="dropdown">
+                            <button class="btn icon-button" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Действия для <?= $name ?>">
+                                <?= $icon('more') ?>
+                            </button>
+                            <div class="dropdown-menu dropdown-menu-end">
+                                <a class="dropdown-item" href="/file-index/download<?= $isDir ? '' : '/file' ?>?path=<?= urlencode($file['path']) ?>" <?= $isDir ? '' : 'download' ?>>
+                                    <?= $isDir ? 'Скачать архив' : 'Скачать файл' ?>
+                                </a>
+                                <?php if ($isDir): ?>
+                                    <form action="/file-index/<?= $isPinned ? 'unpin' : 'pin' ?>" method="post">
+                                        <input type="hidden" name="path" value="<?= $path ?>">
+                                        <input type="hidden" name="name" value="<?= $name ?>">
+                                        <input type="hidden" name="returnPath" value="<?= $escape($currentPath) ?>">
+                                        <button class="dropdown-item" type="submit"><?= $isPinned ? 'Открепить' : 'Закрепить' ?></button>
+                                    </form>
+                                    <button class="dropdown-item btn-rename-dir" data-dir-path="<?= $path ?>" data-dir-name="<?= $name ?>"
+                                            data-return-path="<?= $escape($currentPath) ?>">Переименовать</button>
+                                <?php endif; ?>
+                                <?php if ($media === 'video'): ?>
+                                    <button class="dropdown-item btn-video-info" data-video-path="<?= $path ?>" data-video-name="<?= $name ?>">Сведения о видео</button>
+                                <?php endif; ?>
+                                <?php if ($file['isNavigable'] || $media === 'video'): ?>
+                                    <button class="dropdown-item btn-override-media-info" data-media-path="<?= $path ?>"
+                                            data-media-name="<?= $name ?>" data-media-is-dir="<?= (int)$isDir ?>">Изменить метаданные</button>
+                                <?php endif; ?>
+                                <hr class="dropdown-divider">
+                                <?php if ($isDir): ?>
+                                    <button class="dropdown-item btn-delete-dir text-danger" data-dir-path="<?= $path ?>"
+                                            data-dir-name="<?= $name ?>" data-return-path="<?= $escape($currentPath) ?>">Удалить папку</button>
+                                <?php else: ?>
+                                    <button class="dropdown-item btn-delete-file text-danger" data-file-path="<?= $path ?>"
+                                            data-file-name="<?= $name ?>" data-return-path="<?= $escape($currentPath) ?>">Удалить файл</button>
+                                <?php endif; ?>
+                            </div>
+                        </div>
+                    </div>
+                </td>
+            </tr>
+        <?php endforeach; ?>
+        </tbody>
+    </table>
+<?php endif; ?>
 
 <!-- Delete selected items -->
 <div class="modal fade" id="deleteSelectedModal" tabindex="-1" aria-labelledby="deleteSelectedTitle" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
         <div class="modal-content">
             <div class="modal-header">
-                <h5 class="modal-title" id="deleteSelectedTitle">Delete selected items</h5>
-                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                <h5 class="modal-title" id="deleteSelectedTitle">Удалить выбранные объекты?</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Закрыть"></button>
             </div>
             <div class="modal-body">
                 <p id="deleteSelectedMessage" role="status"></p>
                 <ul class="mb-0 file-name-wrap" id="deleteSelectedList"></ul>
             </div>
             <div class="modal-footer">
-                <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal" id="cancelDeleteSelected">Cancel</button>
-                <button type="button" class="btn btn-danger" id="confirmDeleteSelected">Delete</button>
+                <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal" id="cancelDeleteSelected">Отмена</button>
+                <button type="button" class="btn btn-danger" id="confirmDeleteSelected">Удалить</button>
             </div>
         </div>
     </div>
@@ -522,21 +222,21 @@ function showDownloadProgress(button) {
     <div class="modal-dialog modal-dialog-centered">
         <div class="modal-content">
             <div class="modal-header">
-                <h5 class="modal-title" id="deleteFileModalLabel">Confirm deletion</h5>
-                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                <h5 class="modal-title" id="deleteFileModalLabel">Удалить файл?</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Закрыть"></button>
             </div>
             <form action="/file-index/delete" method="POST">
                 <div class="modal-body">
-                    <p class="mb-2">Delete file:</p>
+                    <p class="mb-2">Файл</p>
                     <p class="mb-0"><strong id="deleteFileName" class="file-name-wrap"></strong></p>
-                    <p class="text-muted small mb-0">This action cannot be undone.</p>
+                    <p class="text-muted small mb-0">Отменить действие будет невозможно.</p>
 
                     <input type="hidden" name="path" id="deleteFilePath" value="">
                     <input type="hidden" name="returnPath" id="deleteReturnPath" value="">
                 </div>
                 <div class="modal-footer">
-                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
-                    <button type="submit" class="btn btn-danger">Delete</button>
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Отмена</button>
+                    <button type="submit" class="btn btn-danger">Удалить</button>
                 </div>
             </form>
         </div>
@@ -548,21 +248,21 @@ function showDownloadProgress(button) {
     <div class="modal-dialog modal-dialog-centered">
         <div class="modal-content">
             <div class="modal-header">
-                <h5 class="modal-title" id="deleteDirModalLabel">Confirm directory deletion</h5>
-                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                <h5 class="modal-title" id="deleteDirModalLabel">Удалить папку?</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Закрыть"></button>
             </div>
             <form action="/file-index/dir/delete" method="POST">
                 <div class="modal-body">
-                    <p class="mb-2">Delete directory (must be empty):</p>
+                    <p class="mb-2">Удалить можно только пустую папку.</p>
                     <p class="mb-0"><strong id="deleteDirName" class="file-name-wrap"></strong></p>
-                    <p class="text-muted small mb-0">This action cannot be undone.</p>
+                    <p class="text-muted small mb-0">Отменить действие будет невозможно.</p>
 
                     <input type="hidden" name="path" id="deleteDirPath" value="">
                     <input type="hidden" name="returnPath" id="deleteDirReturnPath" value="">
                 </div>
                 <div class="modal-footer">
-                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
-                    <button type="submit" class="btn btn-danger">Delete</button>
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Отмена</button>
+                    <button type="submit" class="btn btn-danger">Удалить</button>
                 </div>
             </form>
         </div>
@@ -574,25 +274,25 @@ function showDownloadProgress(button) {
     <div class="modal-dialog modal-dialog-centered">
         <div class="modal-content">
             <div class="modal-header">
-                <h5 class="modal-title" id="renameDirModalLabel">Rename directory</h5>
-                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                <h5 class="modal-title" id="renameDirModalLabel">Переименовать папку</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Закрыть"></button>
             </div>
             <form action="/file-index/dir/rename" method="POST">
                 <div class="modal-body">
                     <div class="mb-2">
-                        <div class="small text-muted">Current name:</div>
+                        <div class="small text-muted">Текущее название</div>
                         <div class="fw-semibold file-name-wrap" id="renameDirCurrentName"></div>
                     </div>
 
-                    <label class="form-label" for="renameDirNewName">New name</label>
+                    <label class="form-label" for="renameDirNewName">Новое название</label>
                     <input type="text" class="form-control" name="newName" id="renameDirNewName" autocomplete="off" required>
 
                     <input type="hidden" name="path" id="renameDirPath" value="">
                     <input type="hidden" name="returnPath" id="renameDirReturnPath" value="">
                 </div>
                 <div class="modal-footer">
-                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
-                    <button type="submit" class="btn btn-primary">Rename</button>
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Отмена</button>
+                    <button type="submit" class="btn btn-primary">Переименовать</button>
                 </div>
             </form>
         </div>
@@ -604,12 +304,12 @@ function showDownloadProgress(button) {
     <div class="modal-dialog modal-dialog-centered">
         <div class="modal-content">
             <div class="modal-header">
-                <h5 class="modal-title" id="overrideMediaInfoModalLabel">Override Media Info</h5>
-                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                <h5 class="modal-title" id="overrideMediaInfoModalLabel">Метаданные</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Закрыть"></button>
             </div>
             <div class="modal-body">
                 <div class="mb-2">
-                    <div class="small text-muted">Target:</div>
+                    <div class="small text-muted">Объект</div>
                     <div class="fw-semibold file-name-wrap" id="overrideMediaInfoTargetName"></div>
                 </div>
 
@@ -619,17 +319,17 @@ function showDownloadProgress(button) {
                 <input type="hidden" id="overrideMediaInfoPath" value="">
 
                 <div class="mb-3">
-                    <label for="overrideMediaInfoTitle" class="form-label">Title</label>
+                    <label for="overrideMediaInfoTitle" class="form-label">Название</label>
                     <input type="text" class="form-control" id="overrideMediaInfoTitle" autocomplete="off">
                 </div>
                 <div class="mb-0">
-                    <label for="overrideMediaInfoYear" class="form-label">Year</label>
-                    <input type="number" class="form-control" id="overrideMediaInfoYear" inputmode="numeric" min="1000" max="9999" placeholder="Optional">
+                    <label for="overrideMediaInfoYear" class="form-label">Год</label>
+                    <input type="number" class="form-control" id="overrideMediaInfoYear" inputmode="numeric" min="1000" max="9999" placeholder="Необязательно">
                 </div>
             </div>
             <div class="modal-footer">
-                <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
-                <button type="button" class="btn btn-primary" id="overrideMediaInfoSaveBtn">Save</button>
+                <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Отмена</button>
+                <button type="button" class="btn btn-primary" id="overrideMediaInfoSaveBtn">Сохранить</button>
             </div>
         </div>
     </div>
@@ -640,8 +340,8 @@ function showDownloadProgress(button) {
     <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
         <div class="modal-content">
             <div class="modal-header">
-                <h5 class="modal-title" id="videoInfoModalLabel">Video Info</h5>
-                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                <h5 class="modal-title" id="videoInfoModalLabel">Сведения о видео</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Закрыть"></button>
             </div>
             <div class="modal-body">
                 <div class="small text-muted text-break mb-1 file-name-wrap" id="videoInfoFileName"></div>
@@ -657,15 +357,15 @@ function showDownloadProgress(button) {
         <div class="modal-content bg-dark">
             <div class="modal-header border-0 py-2">
                 <div class="d-flex flex-wrap align-items-center gap-2 file-name-wrap">
-                    <h6 class="modal-title text-white file-name-wrap" id="mediaPlayerModalLabel">Media Player</h6>
+                    <h6 class="modal-title text-white file-name-wrap" id="mediaPlayerModalLabel">Проигрыватель</h6>
                     <span id="mediaPlaybackMode" class="badge" role="status" hidden></span>
                 </div>
-                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Закрыть"></button>
             </div>
             <div class="modal-body">
                 <div class="media-container">
                     <video id="mediaPlayer" playsinline controls>
-                        Your browser does not support HTML5 media.
+                        Браузер не поддерживает воспроизведение HTML5.
                     </video>
                 </div>
                 <div class="alert alert-danger d-none mt-2 mb-0" id="mediaPlaybackError" role="alert"></div>
@@ -824,18 +524,18 @@ document.addEventListener('DOMContentLoaded', function() {
         const hlsMode = session.hardwareFailed ? 'software-transcode' : session.actualMode || session.mode;
         const awaitingWorker = hlsMode === 'hardware-transcode' && !session.actualMode;
         const labels = {
-            'checking': ['Checking media…', 'secondary'],
-            'direct': ['Native playback', 'success'],
-            'loading-hls': ['Starting HLS…', 'secondary'],
+            'checking': ['Проверка файла…', 'secondary'],
+            'direct': ['Прямое воспроизведение', 'success'],
+            'loading-hls': ['Запуск HLS…', 'secondary'],
             'hls': ['HLS', 'info'],
             'remux': ['HLS · Remux', 'info'],
-            'audio-transcode': ['HLS · Audio transcoding · Soft (AAC)', 'info'],
+            'audio-transcode': ['HLS · Аудио · Программно (AAC)', 'info'],
             'hardware-transcode': awaitingWorker
-                ? ['HLS · Checking hardware…', 'secondary']
-                : ['HLS · Transcoding · Hardware (RKMPP)', 'success'],
-            'hybrid-transcode': ['HLS · Transcoding · Soft decode / Hardware encode', 'info'],
-            'software-transcode': ['HLS · Transcoding · Soft (libx264)', 'warning'],
-            'error': ['Playback failed', 'danger'],
+                ? ['HLS · Проверка ускорения…', 'secondary']
+                : ['HLS · Аппаратное кодирование (RKMPP)', 'success'],
+            'hybrid-transcode': ['HLS · Программное декодирование / аппаратное кодирование', 'info'],
+            'software-transcode': ['HLS · Программное кодирование (libx264)', 'warning'],
+            'error': ['Ошибка воспроизведения', 'danger'],
             'idle': ['', 'secondary']
         };
         const [label, color] = mode === 'hls' ? labels[hlsMode] || labels.hls : labels[mode];
@@ -901,7 +601,7 @@ document.addEventListener('DOMContentLoaded', function() {
         if (!response.ok || !payload || payload.ok === false) {
             throw new Error(payload && payload.error
                 ? String(payload.error)
-                : 'Failed to inspect media (' + response.status + ')');
+                : 'Не удалось прочитать сведения о файле (' + response.status + ')');
         }
         return payload.plan || payload;
     }
@@ -923,7 +623,7 @@ document.addEventListener('DOMContentLoaded', function() {
         const capabilities = browserPlaybackCapabilities();
         if (!capabilities.nativeHls
             && (typeof Hls === 'undefined' || typeof Hls.isSupported !== 'function' || !Hls.isSupported())) {
-            throw new Error('This browser cannot play HLS streams.');
+            throw new Error('Браузер не поддерживает воспроизведение HLS.');
         }
 
         setPlaybackMode('loading-hls');
@@ -951,13 +651,13 @@ document.addEventListener('DOMContentLoaded', function() {
         if (!response.ok || !payload || payload.ok === false) {
             throw new Error(payload && payload.error
                 ? String(payload.error)
-                : 'Failed to start transcoding (' + response.status + ')');
+                : 'Не удалось запустить перекодирование (' + response.status + ')');
         }
 
         const sessionId = payload.sessionId || (payload.session && payload.session.id) || '';
         const playlistUrl = payload.playlistUrl || (payload.playlist && payload.playlist.url) || '';
         if (!sessionId || !playlistUrl) {
-            throw new Error('The transcoder returned an incomplete playback session.');
+            throw new Error('Сервер вернул неполные данные для воспроизведения.');
         }
         if (requestId !== playbackRequestId || currentMediaPath !== path) {
             void stopTranscodeSession(sessionId);
@@ -1006,7 +706,7 @@ document.addEventListener('DOMContentLoaded', function() {
         instance.on(Hls.Events.ERROR, function(_event, data) {
             if (!data || !data.fatal || instance !== hlsInstance) return;
             console.error('Fatal HLS playback error', data);
-            failPlayback('HLS playback failed. Please try the file again.');
+            failPlayback('Ошибка воспроизведения HLS. Откройте файл ещё раз.');
         });
         instance.loadSource(playlistUrl);
         instance.attachMedia(playbackMedia);
@@ -1614,11 +1314,11 @@ document.addEventListener('DOMContentLoaded', function() {
         const failedMedia = event.target.tagName === 'SOURCE' ? event.target.parentElement : event.target;
         if (!player || failedMedia !== player.media) return;
         if (currentPlaybackMode === 'hls') {
-            failPlayback('HLS playback failed. Please try the file again.');
+            failPlayback('Ошибка воспроизведения HLS. Откройте файл ещё раз.');
             return;
         }
         if (currentMediaType === 'audio' && currentPlaybackMode === 'direct') {
-            failPlayback('Audio playback failed. Please try the file again.');
+            failPlayback('Ошибка воспроизведения аудио. Откройте файл ещё раз.');
             return;
         }
         if (currentMediaType !== 'video'
@@ -1642,7 +1342,7 @@ document.addEventListener('DOMContentLoaded', function() {
         void startHlsPlayback(path, mediaName, requestId).catch((error) => {
             console.error('Direct playback and HLS fallback both failed', error);
             if (requestId === playbackRequestId && currentMediaPath === path) {
-                failPlayback(error && error.message ? error.message : 'Unable to play this video.');
+                failPlayback(error && error.message ? error.message : 'Не удалось воспроизвести видео.');
             }
         });
     }, true);
@@ -1701,6 +1401,12 @@ document.addEventListener('DOMContentLoaded', function() {
 
         currentMediaProgressRequest = getSavedMediaTime(currentMediaPath);
 
+        if (typeof Plyr === 'undefined') {
+            modalTitle.textContent = mediaName;
+            showPlaybackError('Не удалось загрузить проигрыватель. Проверьте подключение и обновите страницу.');
+            mediaModal?.show();
+            return;
+        }
         initPlyr();
         
         isMediaReadyForSave = false;
@@ -1720,7 +1426,7 @@ document.addEventListener('DOMContentLoaded', function() {
             void selectVideoSource(currentMediaPath, mediaName, requestId).catch((error) => {
                 if (requestId === playbackRequestId && currentMediaPath === nextMediaPath) {
                     console.error('Failed to prepare video playback', error);
-                    failPlayback(error && error.message ? error.message : 'Unable to prepare this video.');
+                    failPlayback(error && error.message ? error.message : 'Не удалось подготовить видео.');
                 }
             });
         }
@@ -1749,7 +1455,7 @@ document.addEventListener('DOMContentLoaded', function() {
         const fileName = deleteBtn.dataset.fileName || '';
         const returnPath = deleteBtn.dataset.returnPath || '';
 
-        deleteFileNameEl.textContent = fileName;
+        deleteFileNameEl.textContent = filePath || fileName;
         deleteFilePathInput.value = filePath;
         deleteReturnPathInput.value = returnPath;
 
@@ -1775,7 +1481,7 @@ document.addEventListener('DOMContentLoaded', function() {
         const dirName = btn.dataset.dirName || '';
         const returnPath = btn.dataset.returnPath || '';
 
-        deleteDirNameEl.textContent = dirName;
+        deleteDirNameEl.textContent = dirPath || dirName;
         deleteDirPathInput.value = dirPath;
         deleteDirReturnPathInput.value = returnPath;
 
@@ -1856,7 +1562,7 @@ document.addEventListener('DOMContentLoaded', function() {
             let err = (data && data.error) ? data.error : '';
             if (!err) {
                 const text = await res.text().catch(() => '');
-                err = text ? text.slice(0, 300) : 'Failed to load existing NFO';
+                err = text ? text.slice(0, 300) : 'Не удалось прочитать NFO';
             }
             throw new Error(err);
         }
@@ -1882,7 +1588,7 @@ document.addEventListener('DOMContentLoaded', function() {
             let err = (data && data.error) ? data.error : '';
             if (!err) {
                 const text = await res.text().catch(() => '');
-                err = text ? text.slice(0, 300) : 'Failed to save NFO';
+                err = text ? text.slice(0, 300) : 'Не удалось сохранить NFO';
             }
             throw new Error(err);
         }
@@ -1913,7 +1619,7 @@ document.addEventListener('DOMContentLoaded', function() {
             overrideYearInput.value = data.year || '';
             overrideSaveBtn.disabled = false;
         } catch (err) {
-            setOverrideError(err && err.message ? err.message : 'Failed to load existing NFO');
+            setOverrideError(err && err.message ? err.message : 'Не удалось прочитать NFO');
             overrideSaveBtn.disabled = false;
         }
     });
@@ -1928,22 +1634,22 @@ document.addEventListener('DOMContentLoaded', function() {
             setOverrideSuccess('');
 
             if (!path) {
-                setOverrideError('Missing target path');
+                setOverrideError('Не задан путь');
                 return;
             }
             if (!title) {
-                setOverrideError('Title is required');
+                setOverrideError('Введите название');
                 return;
             }
 
             overrideSaveBtn.disabled = true;
             try {
                 await saveNfo(path, title, year);
-                setOverrideSuccess('Saved');
+                setOverrideSuccess('Сохранено');
                 // Refresh page so the created .nfo shows up in listing
                 window.location.reload();
             } catch (err) {
-                setOverrideError(err && err.message ? err.message : 'Failed to save NFO');
+                setOverrideError(err && err.message ? err.message : 'Не удалось сохранить NFO');
                 overrideSaveBtn.disabled = false;
             }
         });
@@ -1994,7 +1700,7 @@ document.addEventListener('DOMContentLoaded', function() {
         });
 
         if (!videoInfoBodyEl.children.length) {
-            videoInfoBodyEl.innerHTML = '<div class="alert alert-warning mb-0">No media information available.</div>';
+            videoInfoBodyEl.innerHTML = '<div class="alert alert-warning mb-0">Сведений о файле нет.</div>';
         }
     }
 
@@ -2012,7 +1718,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
         const path = btn.dataset.videoPath || '';
         videoInfoFileNameEl.textContent = btn.dataset.videoName || '';
-        videoInfoBodyEl.innerHTML = '<div class="text-center py-4"><div class="spinner-border text-secondary" role="status"><span class="visually-hidden">Loading…</span></div></div>';
+        videoInfoBodyEl.innerHTML = '<div class="text-center py-4"><div class="spinner-border text-secondary" role="status"><span class="visually-hidden">Загрузка…</span></div></div>';
         videoInfoModal.show();
 
         if (!path) {
@@ -2026,11 +1732,11 @@ document.addEventListener('DOMContentLoaded', function() {
             });
             const data = await res.json().catch(() => null);
             if (!res.ok || !data || !data.ok) {
-                throw new Error((data && data.error) ? data.error : ('Request failed (' + res.status + ')'));
+                throw new Error((data && data.error) ? data.error : ('Ошибка запроса (' + res.status + ')'));
             }
             renderVideoInfoSections(Array.isArray(data.sections) ? data.sections : []);
         } catch (err) {
-            showVideoInfoError(err && err.message ? err.message : 'Failed to load video info');
+            showVideoInfoError(err && err.message ? err.message : 'Не удалось получить сведения о видео');
         }
     });
 
@@ -2091,7 +1797,7 @@ document.addEventListener('DOMContentLoaded', function() {
         });
         const data = await res.json().catch(() => null);
         if (!res.ok || !data || !data.ok) {
-            const err = (data && data.error) ? String(data.error) : ('Request failed: ' + res.status);
+            const err = (data && data.error) ? String(data.error) : ('Ошибка запроса: ' + res.status);
             throw new Error(err);
         }
         return data;
@@ -2110,7 +1816,7 @@ document.addEventListener('DOMContentLoaded', function() {
         });
         const data = await res.json().catch(() => null);
         if (!res.ok || !data || !data.ok) {
-            const err = (data && data.error) ? String(data.error) : ('Chunk upload failed: ' + res.status);
+            const err = (data && data.error) ? String(data.error) : ('Ошибка загрузки части файла: ' + res.status);
             if (attempt < 3) {
                 await new Promise(r => setTimeout(r, 300 * attempt));
                 return uploadChunk(uploadId, chunkIndex, blob, fileName, attempt + 1);
@@ -2126,7 +1832,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
         setUploadError('');
         if (uploadHintEl) uploadHintEl.classList.remove('d-none');
-        setUploadStatus('Initializing upload…');
+        setUploadStatus('Подготовка к загрузке…');
         setUploadProgress(0);
 
         const init = await postForm('/file-index/upload/init', {
@@ -2144,7 +1850,7 @@ document.addEventListener('DOMContentLoaded', function() {
         const receivedSet = new Set(received.map(n => Number(n)));
 
         let done = receivedSet.size;
-        setUploadStatus(`Uploading ${file.name} (${done}/${totalChunks} chunks ready)…`);
+        setUploadStatus(`Загрузка ${file.name} (${done}/${totalChunks} частей готово)…`);
         setUploadProgress((done / totalChunks) * 100);
 
         const pendingChunks = [];
@@ -2170,7 +1876,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 const end = Math.min(file.size, start + chunkSize);
                 const blob = file.slice(start, end);
 
-                setUploadStatus(`Uploading ${file.name} (${done}/${totalChunks})…`);
+                setUploadStatus(`Загрузка ${file.name} (${done}/${totalChunks})…`);
                 await uploadChunk(uploadId, i, blob, file.name);
 
                 receivedSet.add(i);
@@ -2181,7 +1887,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
         await Promise.all(Array.from({ length: workerCount }, () => uploadWorker()));
 
-        setUploadStatus('Finalizing…');
+        setUploadStatus('Завершение загрузки…');
         await postForm('/file-index/upload/finish', { uploadId });
 
         if (shouldRedirect) {
@@ -2212,14 +1918,14 @@ document.addEventListener('DOMContentLoaded', function() {
                 try {
                     for (let i = 0; i < files.length; i++) {
                         const file = files[i];
-                        setUploadStatus(`File ${i + 1}/${files.length}: ${file.name}`);
+                        setUploadStatus(`Файл ${i + 1}/${files.length}: ${file.name}`);
                         await runChunkedUpload(file, targetPath, returnPath, false);
                     }
 
                     const url = '/file-index' + (returnPath ? ('?path=' + encodeURIComponent(returnPath)) : '');
                     window.location.href = url;
                 } catch (err) {
-                    setUploadError(err && err.message ? err.message : 'Upload failed');
+                    setUploadError(err && err.message ? err.message : 'Не удалось загрузить файл');
                     setUploadStatus('');
                     // Keep progress visible for debugging
                     uploadBtn.disabled = false;

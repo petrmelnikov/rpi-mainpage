@@ -31,16 +31,16 @@ class FileIndexManager
         $errors = [];
         
         if (empty($path)) {
-            $errors[] = 'Path cannot be empty';
+            $errors[] = 'Укажите путь к папке.';
             return $errors;
         }
         
         if (!file_exists($path)) {
-            $errors[] = 'Path does not exist';
+            $errors[] = 'Папка не найдена. Проверьте путь на сервере.';
         } elseif (!is_dir($path)) {
-            $errors[] = 'Path is not a directory';
+            $errors[] = 'Укажите путь к папке, а не к файлу.';
         } elseif (!is_readable($path)) {
-            $errors[] = 'Path is not readable';
+            $errors[] = 'У сервера нет прав на чтение этой папки.';
         }
         
         return $errors;
@@ -99,7 +99,7 @@ class FileIndexManager
     public function deleteItems(array $items): array
     {
         if (!$items || !array_is_list($items)) {
-            throw new \InvalidArgumentException('Select at least one item.');
+            throw new \InvalidArgumentException('Выберите хотя бы один объект.');
         }
 
         // Validate the entire selection before deleting anything. Never rewrite a
@@ -111,7 +111,7 @@ class FileIndexManager
             if (!is_string($path) || !is_bool($isDir) || str_contains($path, "\0")
                 || str_contains($path, '\\') || array_intersect(explode('/', $path), ['', '.', '..'])
                 || isset($selection[$path])) {
-                throw new \InvalidArgumentException('Invalid or duplicate selection.');
+                throw new \InvalidArgumentException('В списке есть неверные или повторяющиеся пути.');
             }
             $selection[$path] = $isDir;
         }
@@ -119,7 +119,7 @@ class FileIndexManager
         $catalog = $this->getCatalogPath();
         $root = $catalog === '' ? false : realpath($catalog);
         if ($root === false || !is_dir($root)) {
-            throw new \RuntimeException('Catalog directory is unavailable.');
+            throw new \RuntimeException('Каталог недоступен.');
         }
 
         $errors = [];
@@ -148,20 +148,20 @@ class FileIndexManager
         $prefix = rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
         $parent = realpath($prefix . implode('/', $segments));
         if ($parent === false || !str_starts_with($parent . DIRECTORY_SEPARATOR, $prefix)) {
-            return 'Parent directory is unavailable or outside the catalog.';
+            return 'Родительская папка недоступна или находится за пределами каталога.';
         }
 
         $target = $parent . DIRECTORY_SEPARATOR . $name;
         if ($isDir) {
             if (!is_dir($target) || is_link($target)) {
-                return 'Directory not found or is a symbolic link.';
+                return 'Папка не найдена или является символической ссылкой.';
             }
-            return @rmdir($target) ? null : 'Cannot delete directory. Check that it is empty and the parent directory is writable.';
+            return @rmdir($target) ? null : 'Не удалось удалить папку. Проверьте, что она пуста и у вас есть права на запись в родительскую папку.';
         }
         if (is_dir($target) || (!is_file($target) && !is_link($target))) {
-            return 'File not found or no longer a file.';
+            return 'Файл не найден или его тип изменился.';
         }
-        return @unlink($target) ? null : 'Cannot delete file. Check directory permissions.';
+        return @unlink($target) ? null : 'Не удалось удалить файл. Проверьте права на запись в папку.';
     }
 
     public function updatePinnedDirectory(string $oldPath, string $newPath, string $newName): bool

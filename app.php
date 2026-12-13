@@ -29,13 +29,25 @@ $router = new Router();
 $routeDataDto = $router->parse($_SERVER);
 $handler = $routeDataDto->handler;
 
-//$content = file_get_contents(__DIR__ . '/templates/top_main_menu.html.php');
-$content = TemplateRenderer::render($app->appRoot . '/templates/top_main_menu.html.php', ['topMainMenu' => $topMainMenu]);
+$navigation = [
+    '/' => 'Обзор',
+    '/top' => 'Процессы',
+    '/file-index' => 'Файлы',
+    '/tools' => 'Инструменты',
+    '/youtube-player' => 'YouTube',
+    '/settings' => 'Настройки',
+];
+$path = '/' . trim((string)parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH), '/');
+$section = '/' . explode('/', ltrim($path, '/'))[0];
+$pageTitle = $path === '/file-index/download-jobs' ? 'Очередь загрузок' : ($navigation[$section] ?? 'Страница');
+$content = TemplateRenderer::render($app->appRoot . '/templates/top_main_menu.html.php', compact('topMainMenu', 'navigation', 'section'));
 if (!empty($routeDataDto->templatePath)){
     $content .= TemplateRenderer::render($routeDataDto->templatePath, $handler());
 } else {
     $content .= $handler();
 }
-$content .= file_get_contents($app->appRoot . '/templates/bottom_main_menu.html.php');
-
-echo TemplateRenderer::render($app->appRoot . '/web/index.html.php', ['body' => $content]);
+echo TemplateRenderer::render($app->appRoot . '/web/index.html.php', [
+    'body' => $content,
+    'pageTitle' => $pageTitle,
+    'withPlayer' => $path === '/file-index',
+]);

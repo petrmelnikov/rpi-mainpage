@@ -19,7 +19,7 @@
 
 <div class="row mb-4">
     <div class="col-lg-8">
-        <h1 class="h3 mb-2">Tools</h1>
+        <h1>Инструменты</h1>
         <p class="text-secondary mb-0">
             Локальный каталог небольших HTML/JS-инструментов. Можно загрузить один автономный HTML-файл
             или ZIP с HTML, стилями, скриптами и другими ресурсами.
@@ -35,11 +35,13 @@
     <div class="alert alert-danger" role="alert"><?= $escape($errorMessage) ?></div>
 <?php endif; ?>
 
-<div class="row g-4 mb-4">
+<details class="mb-4" <?= !$hostedTools || $errorMessage !== '' ? 'open' : '' ?>>
+<summary class="btn btn-primary mb-3">Опубликовать инструмент</summary>
+<div class="row g-4">
     <div class="col-lg-7">
         <div class="card shadow-sm h-100">
             <div class="card-body">
-                <h2 class="h5 card-title">Опубликовать инструмент</h2>
+                <h2 class="h5 card-title">Новый инструмент</h2>
                 <form method="post" action="/tools/upload" enctype="multipart/form-data">
                     <div class="mb-3">
                         <label class="form-label" for="tool-name">Название</label>
@@ -89,6 +91,8 @@
         </div>
     </div>
 </div>
+
+</details>
 
 <div class="d-flex align-items-center justify-content-between gap-3 mb-3">
     <h2 class="h4 mb-0">Опубликованные инструменты</h2>

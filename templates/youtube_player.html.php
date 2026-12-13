@@ -1,13 +1,13 @@
 <div class="row mt-3">
     <div class="col-12">
-        <h3>YouTube Player</h3>
+        <h1>YouTube</h1>
     </div>
 </div>
 
 <div class="row g-3">
     <div class="col-lg-8">
         <div id="ytPlayerPlaceholder" class="border rounded p-4 bg-light text-center text-muted" style="aspect-ratio: 16 / 9; display: flex; align-items: center; justify-content: center;">
-            Выберите видео из списка справа
+            Добавьте ссылку на YouTube
         </div>
         <div id="ytPlayerContainer" class="d-none" style="aspect-ratio: 16 / 9;"></div>
     </div>
@@ -146,6 +146,7 @@
     }
 
     function renderList() {
+        playerPlaceholderEl.textContent = items.length ? 'Выберите видео из списка' : 'Добавьте ссылку на YouTube';
         listEl.innerHTML = '';
 
         items.forEach((item) => {
@@ -195,7 +196,7 @@
     async function loadVideos() {
         const response = await fetch('/youtube-player/videos', {cache: 'no-store'});
         if (!response.ok) {
-            throw new Error('Failed to load videos');
+            throw new Error('Не удалось получить список видео');
         }
         const payload = await response.json();
         items = Array.isArray(payload.videos) ? payload.videos : [];
