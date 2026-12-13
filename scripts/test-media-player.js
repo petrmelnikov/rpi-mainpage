@@ -9,11 +9,14 @@ const template = fs.readFileSync(path.join(__dirname, '../templates/file_index.h
 for (const match of template.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)) {
     new vm.Script(match[1], { filename: 'file_index.inline.js' });
 }
-const start = template.slice(template.indexOf('    async function startHlsPlayback('), template.indexOf('    async function selectVideoSource('));
+const start = template.slice(template.indexOf('    function setPlaybackMode('), template.indexOf('    async function selectVideoSource('));
+const errorStart = template.indexOf("mediaModalElement.addEventListener('error'");
+const mediaError = template.slice(errorStart, template.indexOf("window.addEventListener('pagehide'", errorStart));
 
-function fixture(nativeHls = false) {
+function fixture(nativeHls = false, mode = 'software-transcode') {
     const requests = [];
     const stopped = [];
+    const timers = new Set();
     class Hls {
         static isSupported() { return true; }
         static Events = { ERROR: 'error' };
@@ -26,6 +29,13 @@ function fixture(nativeHls = false) {
     const context = vm.createContext({
         console, Hls, HLS_MIME_TYPE: 'application/vnd.apple.mpegurl',
         currentMediaPath: '/movie.mkv', playbackRequestId: 1, currentMediaProgressRequest: Promise.resolve(22.5),
+        playbackBadge: {}, playbackModeTimer: null, playbackAbortController: null, seekNotifyTimer: null,
+        setTimeout(fn, delay, ...args) {
+            const callback = () => fn(...args);
+            timers.add(callback);
+            return callback;
+        },
+        clearTimeout(callback) { timers.delete(callback); },
         activeTranscodeSessionId: 'old-session', hlsInstance: null, seekSequence: 0, player: {},
         mediaElement: { pause() {}, removeAttribute() {}, querySelectorAll() { return []; }, load() {} },
         browserPlaybackCapabilities() { return { nativeHls, hevc: true, hdr: false }; },
@@ -33,16 +43,17 @@ function fixture(nativeHls = false) {
         stopTranscodeSession(id) { stopped.push(id); return new Promise(() => {}); },
         async fetch(url, options) {
             requests.push({ url, body: JSON.parse(options.body) });
-            return { ok: true, async json() { return { sessionId: 'new-session', playlistUrl: '/playlist', startTime: 22.5, segmentWaitSeconds: 45 }; } };
+            return { ok: true, async json() { return { mode, sessionId: 'new-session', playlistUrl: '/playlist', startTime: 22.5, segmentWaitSeconds: 45 }; } };
         },
     });
     vm.runInContext(start, context);
-    return { context, requests, stopped };
+    return { context, requests, stopped, timers };
 }
 
 (async () => {
     const { context, requests, stopped } = fixture();
     await context.startHlsPlayback('/movie.mkv', 'Movie', 1);
+    assert.equal(context.playbackBadge.textContent, 'HLS · Transcoding · Soft (libx264)');
     assert.equal(requests.length, 1);
     assert.equal(requests[0].body.startTime, 22.5, 'send saved position before starting worker');
     assert.equal(context.hlsInstance.config.startPosition, 22.5, 'Hls.js must start fetching at saved position');
@@ -74,9 +85,88 @@ function fixture(nativeHls = false) {
     assert.ok(late.stopped.includes('late-session'), 'stop a session created after selection was abandoned');
     assert.equal(late.context.hlsInstance, null);
 
-    const native = fixture(true);
+    const native = fixture(true, 'audio-transcode');
     await native.context.startHlsPlayback('/movie.mkv', 'Movie', 1);
     assert.equal(native.context.player.source.sources[0].type, 'application/vnd.apple.mpegurl');
     assert.equal(native.context.hlsInstance, null, 'native HLS must not attach Hls.js');
+    assert.equal(native.context.playbackBadge.textContent, 'HLS · Audio transcoding · Soft (AAC)', 'native HLS can still transcode audio');
+
+    const direct = fixture().context;
+    for (const type of ['audio', 'video']) {
+        direct.setDirectSource('file', 'file', type, type + '/mp4');
+        assert.equal(direct.playbackBadge.textContent, 'Native playback');
+    }
+
+    let onError;
+    direct.mediaModalElement = { addEventListener(event, handler) { onError = handler; } };
+    direct.player.media = direct.mediaElement;
+    direct.currentMediaType = 'video';
+    direct.currentMediaName = 'Movie';
+    direct.directFallbackAttempted = direct.isMediaReadyForSave = false;
+    vm.runInContext(mediaError, direct);
+    onError({ target: { tagName: 'SOURCE', parentElement: {} } });
+    assert.equal(direct.playbackBadge.textContent, 'Native playback', 'ignore errors from replaced sources');
+    onError({ target: { tagName: 'SOURCE', parentElement: direct.player.media } });
+    assert.equal(direct.playbackBadge.textContent, 'Starting HLS…');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(direct.playbackBadge.textContent, 'HLS · Transcoding · Soft (libx264)', 'source errors must trigger HLS fallback');
+
+    const remux = fixture(false, 'remux');
+    await remux.context.startHlsPlayback('/movie.mkv', 'Movie', 1);
+    assert.equal(remux.context.playbackBadge.textContent, 'HLS · Remux');
+    assert.equal(remux.timers.size, 0, 'remux needs no polling');
+
+    for (const session of [{ hardwareFailed: true, actualMode: 'hardware-transcode' }, { actualMode: 'software-transcode' }]) {
+        const hardware = fixture(false, 'hardware-transcode');
+        const { context: ctx, timers } = hardware;
+        await ctx.startHlsPlayback('/movie.mkv', 'Movie', 1);
+        assert.equal(ctx.playbackBadge.textContent, 'HLS · Checking hardware…', 'do not promise hardware based on the plan alone');
+        ctx.fetch = async () => ({ async json() { return { session: { actualMode: 'hardware-transcode' } }; } });
+        await ctx.playbackModeTimer();
+        assert.equal(ctx.playbackBadge.textContent, 'HLS · Transcoding · Hardware (RKMPP)');
+        ctx.fetch = async url => {
+            assert.match(url, /status\?modeOnly=1&sessionId=new-session/);
+            return { ok: true, async json() { return { session }; } };
+        };
+        await ctx.playbackModeTimer();
+        assert.equal(ctx.playbackBadge.textContent, 'HLS · Transcoding · Soft (libx264)');
+        assert.equal(timers.size, 0, 'stop polling on fallback');
+    }
+
+    const hybrid = fixture(true, 'hardware-transcode').context;
+    await hybrid.startHlsPlayback('/movie.mkv', 'Movie', 1);
+    hybrid.fetch = async () => ({ async json() { return { session: { actualMode: 'hybrid-transcode' } }; } });
+    await hybrid.playbackModeTimer();
+    assert.match(hybrid.playbackBadge.textContent, /Soft decode \/ Hardware encode/);
+    hybrid.fetch = async () => ({ async json() { return { session: { actualMode: 'software-transcode' } }; } });
+    await hybrid.playbackModeTimer();
+    assert.match(hybrid.playbackBadge.textContent, /Soft \(libx264\)/);
+
+    const previous = fixture(false, 'hardware-transcode');
+    await previous.context.startHlsPlayback('/movie.mkv', 'Movie', 1);
+    previous.context.fetch = async () => ({ async json() { return { session: { hardwareFailed: true } }; } });
+    const checking = previous.context.playbackModeTimer();
+    void previous.context.releaseCurrentPlayback();
+    assert.equal(previous.context.playbackBadge.hidden, true);
+    previous.context.setDirectSource('other', 'other', 'video', 'video/mp4');
+    await checking;
+    assert.equal(previous.context.playbackBadge.textContent, 'Native playback', 'ignore stale hardware status');
+    assert.equal(previous.timers.size, 0);
+    previous.context.failPlayback('failed');
+    assert.equal(previous.context.playbackBadge.textContent, 'Playback failed');
+
+    const swipe = fixture(true);
+    const ctx = swipe.context;
+    await ctx.startHlsPlayback('/movie.mkv', 'Movie', 1);
+    const seekStart = template.indexOf('    function notifyHlsSeek(');
+    vm.runInContext(template.slice(seekStart, template.indexOf('    // Handle local video', seekStart)), ctx);
+    ctx.notifyHlsSeek(18);
+    ctx.notifyHlsSeek(62);
+    ctx.notifyHlsSeek(1200);
+    ctx.player.currentTime = 0;
+    assert.equal(swipe.timers.size, 1, 'coalesce repeated touches during a pending seek');
+    ctx.seekNotifyTimer();
+    assert.equal(swipe.requests[1].body.time, 1200, 'send the last gesture position even if Safari still reports an old time');
+    assert.equal(swipe.requests[1].body.sequence, 3);
     console.log('media player startup tests: OK');
 })().catch(error => { console.error(error); process.exitCode = 1; });

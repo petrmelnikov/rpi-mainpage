@@ -16,7 +16,7 @@ The File Index feature provides a web-based file browser that displays files and
 - **Streaming downloads** without temporary files on server
 - **Configurable catalog path** through the settings interface
 - **Parent directory navigation** with up arrow button
-- **File deletion** with an extra confirmation modal
+- **Single and bulk deletion** of files and empty directories with confirmation
 - **Error handling** for permissions and non-existent paths
 - **Responsive Bootstrap UI** with download progress indicators
 - **Security protections** against directory traversal attacks
@@ -57,13 +57,18 @@ Settings are stored in `config/file_index.json`:
 - **Sorting**: Click the Name or Modified table header; click it again to toggle ascending/descending order
 - **Download files**: Click the "💾 Download" button next to any file for direct download
 - **Delete files**: Click "🗑 Delete" next to a file, confirm in the modal dialog
+- **Delete multiple items** — Check individual rows or use the header checkbox to select all listed items. Click **Delete selected**, review the paths and confirm. Use **Clear** to reset the selection.
 - **Download directories**: Click the "📦 Archive" button next to any directory for compressed download
 - **Download current directory**: Click "📦 Download Current Directory" at the top
 - File downloads are served as-is in their original format with proper MIME types
 - Directory downloads are streamed as .tar.gz files without creating temporary files on the server
 
 ## Deletion Notes
-- File deletion is performed via a POST request to the server and requires **write permissions** on the parent directory.
+- Bulk deletion applies to the current listing, including recursive search results. The directory, search and sort order are preserved after deletion.
+- The server requires **write permissions** on the parent directory. Directories must be empty. Deleting a pinned directory also removes its pin.
+- The confirmation sends one JSON POST to `/file-index/delete-selected`. If some items cannot be removed, the dialog lists those paths and the reasons. Successful deletions remain in effect.
+
+Run `php scripts/test-file-deletion.php` to check deletion behavior in a temporary catalog.
 
 ## Download Functionality
 - **Individual files**: Each file has a download button that serves the file directly in its original format

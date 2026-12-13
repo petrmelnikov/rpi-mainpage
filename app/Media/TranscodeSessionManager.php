@@ -71,7 +71,8 @@ final class TranscodeSessionManager
                 'segmentStarts' => $segmentStarts,
                 'startTime' => max(0.0, min($startTime, max(0.0, (float)($inspection['duration'] ?? 0) - 0.001))),
             ];
-            $state['requests'] = [SegmentTimeline::segmentAt($state, $state['startTime'])];
+            $state['seekTarget'] = SegmentTimeline::segmentAt($state, $state['startTime']);
+            $state['requests'] = [$state['seekTarget']];
             $this->writeStateFile($dir, $state);
         } finally {
             flock($rootLock, LOCK_UN);
@@ -117,6 +118,15 @@ final class TranscodeSessionManager
         }
     }
 
+    public static function isSegmentPending(array $state, int $segment): bool
+    {
+        if (in_array($segment, $state['requests'] ?? [], true)) return true;
+        $active = $state['currentSegment'] ?? null;
+        return $active !== null
+            && ($state['currentGeneration'] ?? null) === ($state['generation'] ?? 0)
+            && $segment >= $active && $segment < $active + SegmentTimeline::batchSize($state);
+    }
+
     public function requestSegment(string $id, int $segment): array
     {
         $state = $this->update($id, static function (array $current) use ($segment): array {
@@ -128,24 +138,30 @@ final class TranscodeSessionManager
                 throw new \InvalidArgumentException('HLS segment is outside the media duration');
             }
             $current['lastAccessAt'] = time();
-            if (in_array($segment, $current['completedSegments'] ?? [], true)) return $current;
+            if (in_array($segment, $current['completedSegments'] ?? [], true)
+                || self::isSegmentPending($current, $segment)) return $current;
             $requests = is_array($current['requests'] ?? null) ? $current['requests'] : [];
             $active = $current['currentSegment'] ?? null;
             $sameGeneration = ($current['currentGeneration'] ?? null) === ($current['generation'] ?? 0);
-            if ($active !== null && $sameGeneration && $segment >= $active && $segment < $active + SegmentTimeline::batchSize($current)) {
-                return $current;
-            }
-            if (!in_array($segment, $requests, true)) {
-                $anchor = $active !== null && $sameGeneration ? $active : ($requests[0] ?? null);
-                // Native HLS may prefetch neighboring fragments concurrently.
-                // Only a distant jump implies seek; never cancel N for N+1.
-                if ($anchor !== null && ($segment < $anchor || $segment >= $anchor + max(4, SegmentTimeline::batchSize($current)))) {
-                    $current['requests'] = [$segment];
-                    $current['generation'] = (int)($current['generation'] ?? 0) + 1;
-                } else {
-                    $requests[] = $segment;
-                    $current['requests'] = $requests;
+            $anchor = $active !== null && $sameGeneration ? $active : ($requests[0] ?? null);
+            $target = $current['seekTarget'] ?? null;
+            $window = max(4, SegmentTimeline::batchSize($current));
+            // Safari can deliver old init/media requests after a seek. A GET must
+            // never cancel the batch selected by the latest explicit seek.
+            if ($target !== null && self::isSegmentPending($current, $target)) {
+                // Keep one speculative jump for clients that seek without a POST.
+                // Do not let a burst of old prefetches build up behind the target.
+                if (abs($segment - $target) > $window) {
+                    $requests = array_filter($requests, static fn(int $index) => abs($index - $target) <= $window);
                 }
+                $requests[] = $segment;
+                usort($requests, static fn(int $a, int $b) => abs($a - $target) <=> abs($b - $target));
+                $current['requests'] = $requests;
+            } elseif ($anchor !== null && ($segment < $anchor - 1 || $segment > $anchor + $window)) {
+                $current['requests'] = [$segment];
+                $current['generation'] = (int)($current['generation'] ?? 0) + 1;
+            } else {
+                $current['requests'][] = $segment;
             }
             if (($current['status'] ?? '') !== 'transcoding') {
                 $current['status'] = 'queued';
@@ -164,17 +180,29 @@ final class TranscodeSessionManager
             $current['seekSequence'] = $sequence;
             $current['lastAccessAt'] = time();
             $segment = SegmentTimeline::segmentAt($current, max(0.0, $time));
+            $current['seekTarget'] = $segment;
             $active = $current['currentSegment'] ?? null;
+            $end = $segment + max(4, SegmentTimeline::batchSize($current));
+            $prefetch = array_values(array_filter($current['requests'] ?? [],
+                static fn(int $index) => $index > $segment && $index <= $end));
             if (($current['currentGeneration'] ?? null) === ($current['generation'] ?? 0)
                 && $active !== null && $segment >= $active && $segment < $active + SegmentTimeline::batchSize($current)) {
                 $completed = $current['completedSegments'] ?? [];
                 $nextUnfinished = $active;
                 while (in_array($nextUnfinished, $completed, true)) $nextUnfinished++;
-                if (in_array($segment, $completed, true) || $segment === $nextUnfinished) return $current;
+                if (in_array($segment, $completed, true) || $segment === $nextUnfinished) {
+                    $current['requests'] = $prefetch;
+                    return $current;
+                }
             }
-            if (($current['requests'][0] ?? null) === $segment) return $current;
+            if (($current['requests'][0] ?? null) === $segment
+                && ($active === null || ($current['currentGeneration'] ?? null) !== ($current['generation'] ?? 0))) {
+                $current['requests'] = [$segment, ...$prefetch];
+                return $current;
+            }
             $current['generation'] = (int)($current['generation'] ?? 0) + 1;
-            $current['requests'] = in_array($segment, $current['completedSegments'] ?? [], true) ? [] : [$segment];
+            $current['requests'] = in_array($segment, $current['completedSegments'] ?? [], true)
+                ? $prefetch : [$segment, ...$prefetch];
             return $current;
         });
         $this->spawnWorker($id);

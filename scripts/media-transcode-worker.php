@@ -69,32 +69,41 @@ try {
         $state = $sessions->get($sessionId, false);
         $batchSize = SegmentTimeline::batchSize($state);
         $generation = (int)($state['currentGeneration'] ?? 0);
-        $requestedMode = ($state['hardwareFailed'] ?? false) ? 'software-transcode' : (string)($state['mode'] ?? 'software-transcode');
-        $actualMode = $requestedMode;
+        $actualMode = ($state['hardwareFailed'] ?? false)
+            ? 'software-transcode' : ($state['actualMode'] ?? $state['mode'] ?? 'software-transcode');
         // FFmpeg writes privately. Only complete, atomically published artifacts
         // are visible to nginx; an interrupted seek cannot corrupt an older one.
         $workDir = $sessionDir . '/work-' . bin2hex(random_bytes(8));
         if (!mkdir($workDir, 0755)) throw new RuntimeException('Unable to create transcode work directory');
-        $command = buildCommand($toolchain, $state, $workDir, $segment, $batchSize, $actualMode);
-        appendCommandLog($sessionDir, $command, $requestedMode);
-        $result = runFfmpeg($command, $sessionId, $sessions, $sessionDir, $workDir, $segment, $batchSize, $generation);
-
-        if (!$result['cancelled'] && $result['exitCode'] !== 0 && $requestedMode === 'hardware-transcode'
-            && !($sessions->get($sessionId, false)['stopRequested'] ?? false)) {
-            $actualMode = 'software-transcode';
-            $sessions->update($sessionId, static function (array $current) use ($result): array {
-                $current['fallbackReason'] = 'RKMPP failed; retried with libx264: ' . trim(substr($result['stderr'], -400));
-                $current['hardwareFailed'] = true;
-                return $current;
-            });
-            clearWorkDirectory($workDir, false);
+        while (true) {
             $command = buildCommand($toolchain, $state, $workDir, $segment, $batchSize, $actualMode);
             appendCommandLog($sessionDir, $command, $actualMode);
-            $result = runFfmpeg($command, $sessionId, $sessions, $sessionDir, $workDir, $segment, $batchSize, $generation);
+            $result = runFfmpeg($command, $sessionId, $sessions, $sessionDir, $workDir, $segment, $batchSize, $generation, $actualMode);
+            if ($result['cancelled'] || $result['exitCode'] === 0
+                || !in_array($actualMode, ['hardware-transcode', 'hybrid-transcode'], true)) break;
+
+            // A failed AV1 decoder does not necessarily mean the H.264 encoder
+            // is unavailable. Try software decode once before falling back to x264.
+            $retryEncoder = $actualMode === 'hardware-transcode'
+                && ($state['inspection']['video']['codec'] ?? '') === 'av1'
+                && !($state['decision']['toneMap'] ?? false)
+                && str_contains($result['stderr'], 'Error while opening decoder');
+            $actualMode = $retryEncoder ? 'hybrid-transcode' : 'software-transcode';
+            $latest = $sessions->update($sessionId, static function (array $current) use ($result, $actualMode): array {
+                $current['fallbackReason'] = trim(substr($result['stderr'], -500));
+                $current['hardwareFailed'] = $actualMode === 'software-transcode';
+                $current['actualMode'] = $actualMode;
+                return $current;
+            });
+            if (($latest['stopRequested'] ?? false) || (int)$latest['generation'] !== $generation) {
+                $result['cancelled'] = true;
+                break;
+            }
+            clearWorkDirectory($workDir, false);
         }
 
         clearWorkDirectory($workDir);
-        $sessions->update($sessionId, static function (array $current) use ($result, $actualMode, $generation): array {
+        $sessions->update($sessionId, static function (array $current) use ($result, $generation): array {
             if (!$result['cancelled'] && $result['exitCode'] !== 0) {
                 if (!($current['stopRequested'] ?? false) && (int)($current['generation'] ?? 0) === $generation) {
                     $current['status'] = 'failed';
@@ -103,7 +112,6 @@ try {
             } else {
                 $current['status'] = ($current['requests'] ?? []) !== [] ? 'queued' : 'idle';
             }
-            if (!$result['cancelled']) $current['actualMode'] = $actualMode;
             $current['currentSegment'] = null;
             $current['currentGeneration'] = null;
             $current['ffmpegPid'] = null;
@@ -149,7 +157,7 @@ function buildCommand(
     string $sessionDir,
     int $segment,
     int $batchSize,
-    string &$actualMode
+    string $mode
 ): array {
     $segmentDuration = max(2, (int)($state['segmentDuration'] ?? 4));
     $starts = SegmentTimeline::starts($state);
@@ -158,7 +166,6 @@ function buildCommand(
     $source = (string)($state['sourcePath'] ?? '');
     if ($source === '' || !is_file($source)) throw new RuntimeException('Transcode source disappeared');
 
-    $mode = $actualMode;
     $toneMap = (bool)($state['decision']['toneMap'] ?? false);
     $toneMapMode = (string)($state['decision']['toneMapMode'] ?? 'software');
     $capabilities = $toolchain->capabilities();
@@ -207,10 +214,24 @@ function buildCommand(
         }
         array_push($args, '-c:v', 'h264_rkmpp', '-b:v', (string)((string)getenv('MEDIA_H264_BITRATE') ?: '6000k'));
     } else {
+        $filters = [];
         if ($toneMap && ($capabilities['softwareToneMap'] ?? false)) {
-            array_push($args, '-vf', 'zscale=t=linear:npl=100,format=gbrpf32le,tonemap=hable:desat=0,zscale=p=bt709:t=bt709:m=bt709:r=tv,format=yuv420p');
+            $filters[] = 'zscale=t=linear:npl=100,format=gbrpf32le,tonemap=hable:desat=0,zscale=p=bt709:t=bt709:m=bt709:r=tv,format=yuv420p';
         }
-        array_push($args, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22', '-pix_fmt', 'yuv420p');
+        $limit = getenv('MEDIA_SOFTWARE_MAX_HEIGHT');
+        $maxHeight = $limit === false || $limit === '' ? 1080 : (int)$limit;
+        $downscale = $maxHeight > 0 && (int)($state['inspection']['video']['height'] ?? 0) > $maxHeight;
+        if ($downscale) {
+            $filters[] = 'scale=-2:' . (2 * max(1, intdiv($maxHeight, 2))) . ':flags=fast_bilinear';
+        }
+        if ($mode === 'hybrid-transcode') $filters[] = 'format=nv12';
+        if ($filters) array_push($args, '-vf', implode(',', $filters));
+        if ($mode === 'hybrid-transcode') {
+            array_push($args, '-c:v', 'h264_rkmpp', '-b:v', (string)((string)getenv('MEDIA_H264_BITRATE') ?: '6000k'));
+        } else {
+            array_push($args, '-c:v', 'libx264', '-preset', $downscale ? 'ultrafast' : 'veryfast', '-crf', '22', '-pix_fmt', 'yuv420p');
+            if ($downscale) array_push($args, '-tune', 'zerolatency');
+        }
     }
 
     if ($mode === 'remux') array_push($args, '-c:a', 'copy');
@@ -238,7 +259,7 @@ function buildCommand(
 }
 
 /** @return array{exitCode:int,stderr:string,cancelled:bool} */
-function runFfmpeg(array $argv, string $sessionId, TranscodeSessionManager $sessions, string $sessionDir, string $workDir, int $segment, int $batchSize, int $generation): array
+function runFfmpeg(array $argv, string $sessionId, TranscodeSessionManager $sessions, string $sessionDir, string $workDir, int $segment, int $batchSize, int $generation, string $mode): array
 {
     $pipes = [];
     $process = proc_open($argv, [
@@ -251,8 +272,9 @@ function runFfmpeg(array $argv, string $sessionId, TranscodeSessionManager $sess
         stream_set_blocking($pipes[2], false);
         $status = proc_get_status($process);
         $pid = (int)$status['pid'];
-        $sessions->update($sessionId, static function (array $state) use ($pid): array {
+        $sessions->update($sessionId, static function (array $state) use ($pid, $mode): array {
             $state['ffmpegPid'] = $pid;
+            $state['actualMode'] = $mode;
             return $state;
         });
 

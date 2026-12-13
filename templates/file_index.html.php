@@ -208,18 +208,29 @@ $nextDateSortOrder = $sortBy === 'date' && $sortOrder === 'asc' ? 'desc' : 'asc'
         <?php endif; ?>
         
         <?php if (!empty($files)): ?>
-            <div class="mb-3">
+            <div class="sticky-top d-flex flex-wrap gap-2 align-items-center bg-body border border-bottom-0 rounded-top px-2 py-2">
                 <?php if (!$isSearchActive): ?>
                     <span class="badge bg-primary"><?= $totalDirs ?> directories</span>
                 <?php endif; ?>
                 <span class="badge bg-secondary"><?= $totalFiles ?> files</span>
+                <div class="ms-auto d-flex gap-2 align-items-center">
+                    <button type="button" class="btn btn-sm btn-outline-secondary" id="clearSelection" hidden>Clear</button>
+                    <button type="button" class="btn btn-sm btn-outline-danger" id="deleteSelected"
+                            data-bs-toggle="modal" data-bs-target="#deleteSelectedModal" disabled>
+                        Delete selected (<span id="selectedCount" aria-live="polite">0</span>)
+                    </button>
+                </div>
             </div>
             
             <div class="table-responsive">
-                <table class="table table-striped table-hover">
+                <table class="table table-striped table-hover file-table">
                     <thead class="table-dark">
                         <tr>
-                            <th>Type</th>
+                            <th scope="col" class="text-center">
+                                <input class="form-check-input" type="checkbox" id="selectAllFiles" autocomplete="off"
+                                       aria-label="Select all listed items" title="Select all listed items">
+                            </th>
+                            <th class="d-none d-sm-table-cell">Type</th>
                             <th>
                                 <a href="<?= htmlspecialchars($buildFileIndexUrl($currentPath ?? '', ['sort' => 'name', 'order' => $nextNameSortOrder])) ?>"
                                    class="text-white text-decoration-none d-inline-flex align-items-center gap-1"
@@ -229,7 +240,7 @@ $nextDateSortOrder = $sortBy === 'date' && $sortOrder === 'asc' ? 'desc' : 'asc'
                                     <span aria-hidden="true"><?= $sortBy === 'name' ? ($sortOrder === 'asc' ? '↑' : '↓') : '↕' ?></span>
                                 </a>
                             </th>
-                            <th>Size</th>
+                            <th class="d-none d-sm-table-cell">Size</th>
                             <th>
                                 <a href="<?= htmlspecialchars($buildFileIndexUrl($currentPath ?? '', ['sort' => 'date', 'order' => $nextDateSortOrder])) ?>"
                                    class="text-white text-decoration-none d-inline-flex align-items-center gap-1"
@@ -239,13 +250,19 @@ $nextDateSortOrder = $sortBy === 'date' && $sortOrder === 'asc' ? 'desc' : 'asc'
                                     <span aria-hidden="true"><?= $sortBy === 'date' ? ($sortOrder === 'asc' ? '↑' : '↓') : '↕' ?></span>
                                 </a>
                             </th>
-                            <th>Actions</th>
+                            <th class="d-none d-sm-table-cell">Actions</th>
                         </tr>
                     </thead>
                     <tbody>
                         <?php foreach ($files as $file): ?>
                             <tr>
-                                <td>
+                                <td class="text-center file-select-cell">
+                                    <input class="form-check-input file-select" type="checkbox" autocomplete="off"
+                                           value="<?= str_replace("\r", '&#13;', htmlspecialchars($file['path'], ENT_QUOTES)) ?>"
+                                           data-is-dir="<?= $file['isDir'] ? '1' : '0' ?>"
+                                           aria-label="Select <?= htmlspecialchars($file['path']) ?>">
+                                </td>
+                                <td class="file-type-cell">
                                     <?php if ($file['isDir']): ?>
                                         <i class="text-warning">📁</i> 
                                         <span class="badge bg-warning text-dark">
@@ -270,7 +287,7 @@ $nextDateSortOrder = $sortBy === 'date' && $sortOrder === 'asc' ? 'desc' : 'asc'
                                             }
                                         };
                                         ?>
-                                        <i><?= $icon ?></i> <span class="badge bg-info text-dark"><?= strtoupper($extension ?: 'FILE') ?></span>
+                                        <i><?= $icon ?></i> <span class="badge bg-info text-dark"><?= htmlspecialchars(strtoupper($extension ?: 'FILE')) ?></span>
                                     <?php endif; ?>
                                 </td>
                                 <td class="file-name-cell">
@@ -304,7 +321,7 @@ $nextDateSortOrder = $sortBy === 'date' && $sortOrder === 'asc' ? 'desc' : 'asc'
                                         <?php endif; ?>
                                     <?php endif; ?>
                                 </td>
-                                <td>
+                                <td class="file-size-cell">
                                     <?php if (!$file['isDir'] && $file['size'] > 0): ?>
                                         <?php
                                         $size = $file['size'];
@@ -320,10 +337,10 @@ $nextDateSortOrder = $sortBy === 'date' && $sortOrder === 'asc' ? 'desc' : 'asc'
                                         <span class="text-muted">-</span>
                                     <?php endif; ?>
                                 </td>
-                                <td class="small">
+                                <td class="small file-date-cell">
                                     <?= date('Y-m-d H:i:s', $file['modified']) ?>
                                 </td>
-                                <td>
+                                <td class="file-actions-cell">
                                     <div class="d-inline-flex align-items-center flex-wrap gap-1 file-actions">
                                     <?php if ($file['isDir']): ?>
                                         <?php $isPinned = isset($pinnedPaths[$file['path']]); ?>
@@ -479,6 +496,27 @@ function showDownloadProgress(button) {
 }
 </script>
 
+<!-- Delete selected items -->
+<div class="modal fade" id="deleteSelectedModal" tabindex="-1" aria-labelledby="deleteSelectedTitle" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title" id="deleteSelectedTitle">Delete selected items</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <p id="deleteSelectedMessage" role="status"></p>
+                <ul class="mb-0 file-name-wrap" id="deleteSelectedList"></ul>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal" id="cancelDeleteSelected">Cancel</button>
+                <button type="button" class="btn btn-danger" id="confirmDeleteSelected">Delete</button>
+            </div>
+        </div>
+    </div>
+</div>
+<script src="/web/js/file-selection.js" defer></script>
+
 <!-- Delete File Confirmation Modal -->
 <div class="modal fade" id="deleteFileModal" tabindex="-1" aria-labelledby="deleteFileModalLabel" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered">
@@ -618,7 +656,10 @@ function showDownloadProgress(button) {
     <div class="modal-dialog modal-xl modal-dialog-centered">
         <div class="modal-content bg-dark">
             <div class="modal-header border-0 py-2">
-                <h6 class="modal-title text-white file-name-wrap" id="mediaPlayerModalLabel">Media Player</h6>
+                <div class="d-flex flex-wrap align-items-center gap-2 file-name-wrap">
+                    <h6 class="modal-title text-white file-name-wrap" id="mediaPlayerModalLabel">Media Player</h6>
+                    <span id="mediaPlaybackMode" class="badge" role="status" hidden></span>
+                </div>
                 <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
             <div class="modal-body">
@@ -644,6 +685,7 @@ document.addEventListener('DOMContentLoaded', function() {
     let currentMediaProgressRequest = null;
     let currentMediaName = '';
     let currentPlaybackMode = 'idle';
+    let playbackModeTimer = null;
     let activeTranscodeSessionId = null;
     let hlsInstance = null;
     let playbackRequestId = 0;
@@ -667,6 +709,7 @@ document.addEventListener('DOMContentLoaded', function() {
     const mediaElement = document.getElementById('mediaPlayer');
     const modalTitle = document.getElementById('mediaPlayerModalLabel');
     const mediaPlaybackError = document.getElementById('mediaPlaybackError');
+    const playbackBadge = document.getElementById('mediaPlaybackMode');
     
     // Initialize Bootstrap modal only after DOM is ready and Bootstrap is loaded
     let mediaModal = null;
@@ -775,12 +818,72 @@ document.addEventListener('DOMContentLoaded', function() {
         });
     }
 
+    function setPlaybackMode(mode, session = {}) {
+        clearTimeout(playbackModeTimer);
+        currentPlaybackMode = mode;
+        const hlsMode = session.hardwareFailed ? 'software-transcode' : session.actualMode || session.mode;
+        const awaitingWorker = hlsMode === 'hardware-transcode' && !session.actualMode;
+        const labels = {
+            'checking': ['Checking media…', 'secondary'],
+            'direct': ['Native playback', 'success'],
+            'loading-hls': ['Starting HLS…', 'secondary'],
+            'hls': ['HLS', 'info'],
+            'remux': ['HLS · Remux', 'info'],
+            'audio-transcode': ['HLS · Audio transcoding · Soft (AAC)', 'info'],
+            'hardware-transcode': awaitingWorker
+                ? ['HLS · Checking hardware…', 'secondary']
+                : ['HLS · Transcoding · Hardware (RKMPP)', 'success'],
+            'hybrid-transcode': ['HLS · Transcoding · Soft decode / Hardware encode', 'info'],
+            'software-transcode': ['HLS · Transcoding · Soft (libx264)', 'warning'],
+            'error': ['Playback failed', 'danger'],
+            'idle': ['', 'secondary']
+        };
+        const [label, color] = mode === 'hls' ? labels[hlsMode] || labels.hls : labels[mode];
+        playbackBadge.textContent = label;
+        playbackBadge.className = 'badge text-wrap text-bg-' + color;
+        playbackBadge.hidden = !label;
+
+        if (mode === 'hls' && (hlsMode === 'hardware-transcode' || hlsMode === 'hybrid-transcode')) {
+            playbackModeTimer = setTimeout(checkHardwareMode, 750, activeTranscodeSessionId, session.actualMode);
+        }
+    }
+
+    async function checkHardwareMode(sessionId, previousMode) {
+        if (!sessionId || sessionId !== activeTranscodeSessionId) return;
+        try {
+            const response = await fetch('/file-index/transcode/status?modeOnly=1&sessionId=' + encodeURIComponent(sessionId), {
+                signal: playbackAbortController?.signal
+            });
+            if (response.status === 404) return;
+            const { session } = await response.json();
+            if (sessionId !== activeTranscodeSessionId) return;
+            if (session?.hardwareFailed || (session?.actualMode && session.actualMode !== previousMode)) {
+                setPlaybackMode('hls', session);
+                return;
+            }
+        } catch (error) {
+            // A missed status update must not interrupt playback.
+        }
+        if (sessionId === activeTranscodeSessionId) {
+            playbackModeTimer = setTimeout(checkHardwareMode, previousMode ? 5000 : 1000, sessionId, previousMode);
+        }
+    }
+
+    function failPlayback(message) {
+        const sessionId = activeTranscodeSessionId;
+        activeTranscodeSessionId = null;
+        setPlaybackMode('error');
+        destroyHlsInstance();
+        void stopTranscodeSession(sessionId);
+        showPlaybackError(message);
+    }
+
     function releaseCurrentPlayback(useBeacon = false) {
         playbackRequestId++;
         if (playbackAbortController) playbackAbortController.abort();
         playbackAbortController = null;
         clearTimeout(seekNotifyTimer);
-        currentPlaybackMode = 'idle';
+        setPlaybackMode('idle');
         destroyHlsInstance();
 
         const sessionId = activeTranscodeSessionId;
@@ -804,7 +907,7 @@ document.addEventListener('DOMContentLoaded', function() {
     }
 
     function setDirectSource(path, mediaName, mediaType, mimeType) {
-        currentPlaybackMode = 'direct';
+        setPlaybackMode('direct');
         destroyHlsInstance();
         player.source = {
             type: mediaType,
@@ -823,7 +926,7 @@ document.addEventListener('DOMContentLoaded', function() {
             throw new Error('This browser cannot play HLS streams.');
         }
 
-        currentPlaybackMode = 'loading-hls';
+        setPlaybackMode('loading-hls');
         destroyHlsInstance();
         const previousSessionId = activeTranscodeSessionId;
         activeTranscodeSessionId = null;
@@ -863,7 +966,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
         activeTranscodeSessionId = sessionId;
         seekSequence = 0;
-        currentPlaybackMode = 'hls';
+        setPlaybackMode('hls', payload.session || payload);
         if (payload.warning) {
             showPlaybackError(String(payload.warning), 'warning');
         }
@@ -903,12 +1006,7 @@ document.addEventListener('DOMContentLoaded', function() {
         instance.on(Hls.Events.ERROR, function(_event, data) {
             if (!data || !data.fatal || instance !== hlsInstance) return;
             console.error('Fatal HLS playback error', data);
-            const failedSessionId = activeTranscodeSessionId;
-            activeTranscodeSessionId = null;
-            currentPlaybackMode = 'error';
-            destroyHlsInstance();
-            void stopTranscodeSession(failedSessionId);
-            showPlaybackError('HLS playback failed. Please try the file again.');
+            failPlayback('HLS playback failed. Please try the file again.');
         });
         instance.loadSource(playlistUrl);
         instance.attachMedia(playbackMedia);
@@ -1105,11 +1203,16 @@ document.addEventListener('DOMContentLoaded', function() {
         setTimeout(() => indicator.classList.remove('show'), 500);
     }
 
-    // Seek video helper
+    function seekTo(time) {
+        player.currentTime = time;
+        // A second touch can change the target while Safari is already seeking.
+        notifyHlsSeek(time);
+    }
+
     function seekVideo(seconds) {
         if (player) {
             const newTime = player.currentTime + seconds;
-            player.currentTime = Math.max(0, Math.min(player.duration || Infinity, newTime));
+            seekTo(Math.max(0, Math.min(player.duration || Infinity, newTime)));
         }
     }
 
@@ -1413,7 +1516,7 @@ document.addEventListener('DOMContentLoaded', function() {
             if (!valid || !Number.isFinite(player.duration) || player.duration <= 0) return;
             const fraction = seekFraction(input, touch.clientX);
             if (fraction === null) return;
-            player.currentTime = fraction * player.duration;
+            seekTo(fraction * player.duration);
             updatePreview(input, fraction);
         }, touchOptions);
 
@@ -1507,14 +1610,15 @@ document.addEventListener('DOMContentLoaded', function() {
     // canPlayType() is deliberately conservative but not infallible. If a source that
     // looked playable still fails at runtime, retry it through the transcoder once.
     mediaModalElement.addEventListener('error', function(event) {
-        if (!player || event.target !== player.media) return;
-        if (currentMediaType === 'video' && currentPlaybackMode === 'hls') {
-            const failedSessionId = activeTranscodeSessionId;
-            activeTranscodeSessionId = null;
-            currentPlaybackMode = 'error';
-            destroyHlsInstance();
-            void stopTranscodeSession(failedSessionId);
-            showPlaybackError('HLS playback failed. Please try the file again.');
+        // Plyr supplies one <source>. A load failure can fire on that child alone.
+        const failedMedia = event.target.tagName === 'SOURCE' ? event.target.parentElement : event.target;
+        if (!player || failedMedia !== player.media) return;
+        if (currentPlaybackMode === 'hls') {
+            failPlayback('HLS playback failed. Please try the file again.');
+            return;
+        }
+        if (currentMediaType === 'audio' && currentPlaybackMode === 'direct') {
+            failPlayback('Audio playback failed. Please try the file again.');
             return;
         }
         if (currentMediaType !== 'video'
@@ -1538,7 +1642,7 @@ document.addEventListener('DOMContentLoaded', function() {
         void startHlsPlayback(path, mediaName, requestId).catch((error) => {
             console.error('Direct playback and HLS fallback both failed', error);
             if (requestId === playbackRequestId && currentMediaPath === path) {
-                showPlaybackError(error && error.message ? error.message : 'Unable to play this video.');
+                failPlayback(error && error.message ? error.message : 'Unable to play this video.');
             }
         });
     }, true);
@@ -1549,7 +1653,12 @@ document.addEventListener('DOMContentLoaded', function() {
 
     mediaModalElement.addEventListener('seeking', function(event) {
         if (!player || event.target !== player.media) return;
+        notifyHlsSeek(Number(player.currentTime));
+    }, true);
+
+    function notifyHlsSeek(time) {
         if (currentPlaybackMode !== 'hls' || !activeTranscodeSessionId) return;
+        if (!Number.isFinite(time) || time < 0) return;
         clearTimeout(seekNotifyTimer);
         const sessionId = activeTranscodeSessionId;
         const sequence = ++seekSequence;
@@ -1558,10 +1667,10 @@ document.addEventListener('DOMContentLoaded', function() {
             void fetch('/file-index/transcode/seek', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ sessionId, sequence, time: Number(player.currentTime) || 0 })
+                body: JSON.stringify({ sessionId, sequence, time })
             }).catch((error) => console.warn('Unable to prioritize seek', error));
         }, 100);
-    }, true);
+    }
     
     // Handle local video and audio play button clicks
     document.addEventListener('click', function(e) {
@@ -1607,10 +1716,11 @@ document.addEventListener('DOMContentLoaded', function() {
                 guessMimeType(mediaName, 'audio')
             );
         } else {
+            setPlaybackMode('checking');
             void selectVideoSource(currentMediaPath, mediaName, requestId).catch((error) => {
                 if (requestId === playbackRequestId && currentMediaPath === nextMediaPath) {
                     console.error('Failed to prepare video playback', error);
-                    showPlaybackError(error && error.message ? error.message : 'Unable to prepare this video.');
+                    failPlayback(error && error.message ? error.message : 'Unable to prepare this video.');
                 }
             });
         }

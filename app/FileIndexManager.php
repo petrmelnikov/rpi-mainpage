@@ -75,14 +75,93 @@ class FileIndexManager
 
     public function removePinnedDirectory(string $path): bool
     {
+        return $this->removePinnedDirectories([$path]);
+    }
+
+    private function removePinnedDirectories(array $paths): bool
+    {
         $config = $this->getConfig();
         $pinnedDirs = $config['pinnedDirectories'] ?? [];
-        
-        $config['pinnedDirectories'] = array_values(array_filter($pinnedDirs, function($dir) use ($path) {
-            return $dir['path'] !== $path;
-        }));
-        
+        $removed = array_fill_keys($paths, true);
+        $remaining = array_filter($pinnedDirs, static fn($dir) => !isset($removed[$dir['path']]));
+        if (count($remaining) === count($pinnedDirs)) {
+            return true;
+        }
+
+        $config['pinnedDirectories'] = array_values($remaining);
         return $this->saveConfig($config);
+    }
+
+    /**
+     * @param list<array{path: string, isDir: bool}> $items
+     * @return array{deleted: int, errors: list<array{path: string, error: string}>}
+     */
+    public function deleteItems(array $items): array
+    {
+        if (!$items || !array_is_list($items)) {
+            throw new \InvalidArgumentException('Select at least one item.');
+        }
+
+        // Validate the entire selection before deleting anything. Never rewrite a
+        // malformed path into the name of a different file.
+        $selection = [];
+        foreach ($items as $item) {
+            $path = $item['path'] ?? null;
+            $isDir = $item['isDir'] ?? null;
+            if (!is_string($path) || !is_bool($isDir) || str_contains($path, "\0")
+                || str_contains($path, '\\') || array_intersect(explode('/', $path), ['', '.', '..'])
+                || isset($selection[$path])) {
+                throw new \InvalidArgumentException('Invalid or duplicate selection.');
+            }
+            $selection[$path] = $isDir;
+        }
+
+        $catalog = $this->getCatalogPath();
+        $root = $catalog === '' ? false : realpath($catalog);
+        if ($root === false || !is_dir($root)) {
+            throw new \RuntimeException('Catalog directory is unavailable.');
+        }
+
+        $errors = [];
+        $deletedDirs = [];
+        foreach ($selection as $path => $isDir) {
+            $path = (string)$path;
+            $error = $this->deleteEntry($root, $path, $isDir);
+            if ($error !== null) {
+                $errors[] = ['path' => $path, 'error' => $error];
+            } elseif ($isDir) {
+                $deletedDirs[] = $path;
+            }
+        }
+        if ($deletedDirs) {
+            $this->removePinnedDirectories($deletedDirs);
+        }
+
+        return ['deleted' => count($selection) - count($errors), 'errors' => $errors];
+    }
+
+    private function deleteEntry(string $root, string $path, bool $isDir): ?string
+    {
+        // Resolve the parent only. unlink() must remove a file symlink itself.
+        $segments = explode('/', $path);
+        $name = array_pop($segments);
+        $prefix = rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
+        $parent = realpath($prefix . implode('/', $segments));
+        if ($parent === false || !str_starts_with($parent . DIRECTORY_SEPARATOR, $prefix)) {
+            return 'Parent directory is unavailable or outside the catalog.';
+        }
+
+        $target = $parent . DIRECTORY_SEPARATOR . $name;
+        if ($isDir) {
+            if (!is_dir($target) || is_link($target)) {
+                return 'Directory not found or is a symbolic link.';
+            }
+            return @rmdir($target) ? null : 'Cannot delete directory. Check that it is empty and the parent directory is writable.';
+        }
+        if (is_dir($target) || (!is_file($target) && !is_link($target))) {
+            return 'File not found or no longer a file.';
+        }
+        return @unlink($target) ? null : 'Cannot delete file. Check directory permissions.';
     }
 
     public function updatePinnedDirectory(string $oldPath, string $newPath, string $newName): bool

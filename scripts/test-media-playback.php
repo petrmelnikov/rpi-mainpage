@@ -84,6 +84,7 @@ putenv('MEDIA_FFPROBE_CACHE_DIR=' . $root . '/probe-cache');
 putenv('MEDIA_TRANSCODE_DIR=' . $root . '/sessions');
 putenv('MEDIA_WORKER_IDLE_SECONDS=3');
 putenv('MEDIA_HLS_BATCH_SEGMENTS=4');
+putenv('MEDIA_SOFTWARE_MAX_HEIGHT=1080');
 putenv('PLAYBACK_TEST_ROOT=' . $root);
 $fake = $root . '/media-tool';
 file_put_contents($fake, '#!' . PHP_BINARY . "\n" . <<<'PHP'
@@ -101,7 +102,16 @@ if (in_array('-show_streams', $argv, true)) {
 foreach (['-encoders', '-decoders', '-filters', '-hwaccels'] as $flag) {
     if (in_array($flag, $argv, true)) { echo 'libx264 aac'; exit; }
 }
-if (in_array('h264_rkmpp', $argv, true)) { fwrite(STDERR, 'simulated unavailable hardware'); exit(1); }
+if (in_array('h264_rkmpp', $argv, true)) {
+    if (in_array('-hwaccel', $argv, true) && in_array($root . '/av1.webm', $argv, true)) {
+        fwrite(STDERR, '[dec:av1_rkmpp] Error while opening decoder');
+        exit(1);
+    }
+    if (!in_array($root . '/av1.webm', $argv, true) || file_exists($root . '/encoder-fails')) {
+        fwrite(STDERR, 'simulated unavailable hardware');
+        exit(1);
+    }
+}
 $value = static fn($flag) => $argv[array_search($flag, $argv, true) + 1];
 $start = (int)$value('-start_number');
 $pattern = $value('-hls_segment_filename');
@@ -206,6 +216,19 @@ try {
     $within = $sessions->seek($withinId, 13, 1);
     check($within['generation'] === 1 && $within['requests'] === [3], 'seek within the active batch must skip earlier unfinished segments');
     $sessions->stop($withinId);
+    $ipadId = seedSession($root . '/sessions', $source, ['duration' => 3628.028,
+        'requests' => [], 'currentSegment' => 0, 'currentGeneration' => 0]);
+    $seek = $sessions->seek($ipadId, 1200, 1);
+    $queued = $sessions->requestSegment($ipadId, 1);
+    check($queued['requests'][0] === 300 && $queued['generation'] === $seek['generation'], 'late init must not displace a queued seek');
+    check($sessions->takeNextRequest($ipadId) === 300, 'explicit seek must win');
+    foreach ([1, 2, 3, 304, 5, 6] as $late) $pending = $sessions->requestSegment($ipadId, $late);
+    check($pending['generation'] === $seek['generation'] && $pending['requests'] === [304, 6], 'prioritize neighbors and bound stale prefetch');
+    $second = $sessions->seek($ipadId, 24, 2);
+    check($second['generation'] > $seek['generation'] && $second['requests'] === [6], 'new user seek must preempt even if the target is queued');
+    check(TranscodeSessionManager::isSegmentPending($second, 6) && !TranscodeSessionManager::isSegmentPending($second, 300),
+        'only the HTTP waiter for the new target should survive a generation change');
+    $sessions->stop($ipadId);
     $crashedId = seedSession($root . '/sessions', $source, ['requests' => [], 'currentSegment' => 4, 'currentGeneration' => 0]);
     $crashedWorker = runWorker($crashedId); $workers[$crashedId] = $crashedWorker;
     until(static fn() => is_file($sessions->sessionDir($crashedId) . '/segment-000004.m4s'), 'replacement worker must reclaim abandoned work');
@@ -226,6 +249,29 @@ try {
     $commands = array_map(static fn($line) => json_decode($line, true), file($dir . '/command.jsonl', FILE_IGNORE_NEW_LINES));
     check(count(array_filter($commands, static fn($c) => $c['mode'] === 'hardware-transcode')) === 1, 'failed hardware must not be retried on every seek');
     stopWorker($sessions, $id, $worker); unset($workers[$id]);
+
+    $av1 = $root . '/av1.webm';
+    copy($source, $av1);
+    foreach (['hybrid-transcode', 'software-transcode'] as $mode) {
+        if ($mode === 'software-transcode') touch($root . '/encoder-fails');
+        $id = seedSession($root . '/sessions', $av1, ['mode' => 'hardware-transcode',
+            'inspection' => ['video' => ['codec' => 'av1', 'height' => 2160]]]);
+        $dir = $sessions->sessionDir($id);
+        $worker = runWorker($id); $workers[$id] = $worker;
+        until(static fn() => is_file($dir . '/segment-000000.m4s'), 'AV1 fallback should publish its first segment');
+        $live = $sessions->get($id, false);
+        check($live['actualMode'] === $mode && $live['currentSegment'] === 0, 'report the actual mode before the batch ends');
+        $sessions->seek($id, 201, 1);
+        until(static fn() => is_file($dir . '/segment-000050.m4s'), 'AV1 fallback should survive seeking');
+        $commands = array_map(static fn($line) => json_decode($line, true), file($dir . '/command.jsonl', FILE_IGNORE_NEW_LINES));
+        $modes = $mode === 'hybrid-transcode' ? ['hardware-transcode', $mode, $mode]
+            : ['hardware-transcode', 'hybrid-transcode', $mode, $mode];
+        check(array_column($commands, 'mode') === $modes, 'failed AV1 paths must not be retried after a seek');
+        $args = end($commands)['argv'];
+        check(!in_array('-hwaccel', $args, true) && str_contains(implode(' ', $args), 'scale=-2:1080'), 'bound 4K CPU decode output');
+        check(in_array($mode === 'hybrid-transcode' ? 'h264_rkmpp' : 'libx264', $args, true), 'encoder must match the badge');
+        stopWorker($sessions, $id, $worker); unset($workers[$id]);
+    }
 
     $timeline = seedSession($root . '/sessions', $source, ['duration' => 25.0, 'segmentStarts' => [0.0, 10.0, 20.0], 'startTime' => 16.0]);
     $playlist = $sessions->playlist($timeline);

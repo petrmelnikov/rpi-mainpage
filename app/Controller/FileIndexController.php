@@ -460,6 +460,7 @@ class FileIndexController
 
         $router->addRoute('GET', '/file-index', [$this, 'index'], $appRoot . '/templates/file_index.html.php');
         $router->addRoute('POST', '/file-index/delete', [$this, 'delete']);
+        $router->addRoute('POST', '/file-index/delete-selected', [$this, 'deleteSelected']);
         $router->addRoute('POST', '/file-index/dir/create', [$this, 'createDirectory']);
         $router->addRoute('POST', '/file-index/dir/delete', [$this, 'deleteDirectory']);
         $router->addRoute('POST', '/file-index/dir/rename', [$this, 'renameDirectory']);
@@ -566,7 +567,7 @@ class FileIndexController
                         if ($file->isDot()) continue;
 
                         try {
-                            $relativePath = $currentPath ? $currentPath . '/' . $file->getFilename() : $file->getFilename();
+                            $relativePath = $currentPath !== '' ? $currentPath . '/' . $file->getFilename() : $file->getFilename();
                             $files[] = self::fileEntry($file, $relativePath);
                         } catch (\Exception $e) {
                             continue;
@@ -602,45 +603,54 @@ class FileIndexController
         ];
     }
 
-    public function delete(): string
+    public function delete(): void
     {
-        $fileIndexManager = new FileIndexManager();
-        $catalogPath = $fileIndexManager->getCatalogPath();
+        $this->deleteSingle(false);
+    }
 
-        $path = (string)($_POST['path'] ?? '');
-        $returnPath = (string)($_POST['returnPath'] ?? '');
+    public function deleteDirectory(): void
+    {
+        $this->deleteSingle(true);
+    }
 
-        $redirectUrl = self::buildRedirectUrl($returnPath);
-
-        $path = trim($path);
-        if ($path === '') {
-            self::redirectWithError($redirectUrl, 'File path is required');
-        }
-
+    private function deleteSingle(bool $isDir): void
+    {
+        $redirectUrl = self::buildRedirectUrl((string)($_POST['returnPath'] ?? ''));
         try {
-            $segments = PathGuard::toSegments($path);
-        } catch (\InvalidArgumentException $e) {
+            $result = (new FileIndexManager())->deleteItems([
+                ['path' => $_POST['path'] ?? '', 'isDir' => $isDir],
+            ]);
+        } catch (\InvalidArgumentException | \RuntimeException $e) {
             self::redirectWithError($redirectUrl, $e->getMessage());
         }
 
-        $fullPath = PathGuard::joinCatalog($catalogPath, $segments);
-
-        if (!file_exists($fullPath) && !is_link($fullPath)) {
-            self::redirectWithError($redirectUrl, 'File not found');
+        if ($result['errors']) {
+            self::redirectWithError($redirectUrl, $result['errors'][0]['error']);
         }
-
-        if (is_dir($fullPath)) {
-            self::redirectWithError($redirectUrl, 'Cannot delete directories');
-        }
-
-        if (!@unlink($fullPath)) {
-            $lastError = error_get_last();
-            $reason = $lastError['message'] ?? 'unknown error';
-            self::redirectWithError($redirectUrl, 'Failed to delete file: ' . $reason);
-        }
-
         header('Location: ' . $redirectUrl);
         exit;
+    }
+
+    public function deleteSelected(): void
+    {
+        $contentType = explode(';', $_SERVER['CONTENT_TYPE'] ?? '')[0];
+        if (strtolower(trim($contentType)) !== 'application/json') {
+            self::jsonResponse(['ok' => false, 'error' => 'Expected a JSON selection.'], 415);
+        }
+
+        $body = json_decode((string)file_get_contents('php://input'), true);
+        try {
+            $items = $body['items'] ?? null;
+            if (!is_array($items)) {
+                throw new \InvalidArgumentException('Invalid selection.');
+            }
+            $result = (new FileIndexManager())->deleteItems($items);
+            self::jsonResponse(['ok' => true] + $result);
+        } catch (\InvalidArgumentException $e) {
+            self::jsonResponse(['ok' => false, 'error' => $e->getMessage()], 400);
+        } catch (\RuntimeException $e) {
+            self::jsonResponse(['ok' => false, 'error' => $e->getMessage()], 500);
+        }
     }
 
     public function createDirectory(): string
@@ -680,51 +690,6 @@ class FileIndexController
             $reason = $lastError['message'] ?? 'unknown error';
             self::redirectWithError($redirectUrl, 'Failed to create directory: ' . $reason);
         }
-
-        header('Location: ' . $redirectUrl);
-        exit;
-    }
-
-    public function deleteDirectory(): string
-    {
-        $fileIndexManager = new FileIndexManager();
-        $catalogPath = $fileIndexManager->getCatalogPath();
-
-        $path = (string)($_POST['path'] ?? '');
-        $returnPath = (string)($_POST['returnPath'] ?? '');
-        $redirectUrl = self::buildRedirectUrl($returnPath);
-
-        $path = trim($path);
-        if ($path === '') {
-            self::redirectWithError($redirectUrl, 'Directory path is required');
-        }
-
-        try {
-            $segments = PathGuard::toSegments($path);
-        } catch (\InvalidArgumentException $e) {
-            self::redirectWithError($redirectUrl, $e->getMessage());
-        }
-
-        if (count($segments) === 0) {
-            self::redirectWithError($redirectUrl, 'Cannot delete catalog root');
-        }
-
-        $fullPath = PathGuard::joinCatalog($catalogPath, $segments);
-        if (!file_exists($fullPath)) {
-            self::redirectWithError($redirectUrl, 'Directory not found');
-        }
-        if (!is_dir($fullPath)) {
-            self::redirectWithError($redirectUrl, 'Path is not a directory');
-        }
-
-        if (!@rmdir($fullPath)) {
-            $lastError = error_get_last();
-            $reason = $lastError['message'] ?? 'unknown error';
-            self::redirectWithError($redirectUrl, 'Failed to delete directory (must be empty): ' . $reason);
-        }
-
-        $cleanPath = PathGuard::segmentsToRelativePath($segments);
-        $fileIndexManager->removePinnedDirectory($cleanPath);
 
         header('Location: ' . $redirectUrl);
         exit;

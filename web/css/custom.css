@@ -179,6 +179,46 @@
     fill: #fff;
 }
 
+#selectAllFiles,
+.file-select {
+    width: 1.25rem;
+    height: 1.25rem;
+    margin-top: 0.125rem;
+    cursor: pointer;
+}
+.file-table > tbody > tr:has(.file-select:checked) > td {
+    --bs-table-bg-state: rgba(var(--bs-primary-rgb), 0.16);
+}
+#deleteSelectedList li {
+    white-space: pre-wrap;
+}
+
+/* Keep the selection column aligned and leave space for names on phones. */
+@media (max-width: 575.98px) {
+    .file-table, .file-table thead, .file-table tbody {
+        display: block;
+    }
+    .file-table tr {
+        display: grid;
+        grid-template-columns: 2.5rem minmax(0, 1fr) auto;
+    }
+    .file-table tbody tr {
+        grid-template-areas: "select name type" "select date size" "select actions actions";
+        border-bottom: 1px solid var(--bs-border-color);
+    }
+    .file-table tbody td { border: 0; }
+    .file-select-cell { grid-area: select; }
+    .file-name-cell { grid-area: name; }
+    .file-type-cell { grid-area: type; text-align: right; }
+    .file-size-cell { grid-area: size; text-align: right; font-size: 0.875em; }
+    .file-date-cell { grid-area: date; }
+    .file-table .file-size-cell, .file-table .file-date-cell {
+        padding-block: 0;
+        color: var(--bs-secondary-color);
+    }
+    .file-actions-cell { grid-area: actions; }
+}
+
 /* File manager: wrap very long file/directory names instead of overflowing. */
 .file-name-wrap {
     min-width: 0;

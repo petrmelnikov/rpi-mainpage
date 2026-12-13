@@ -115,18 +115,23 @@ final class MediaTranscodeController
             $path = $this->sessions->artifactPath($id, $name);
             $state = $this->sessions->get($id);
             if ($state['stopRequested'] ?? false) throw new \RuntimeException('Transcode session has stopped');
-            if (!is_file($path) && preg_match('/^(?:segment|init)-(\d{6})\./', $name, $match)) {
-                $state = $this->sessions->requestSegment($id, (int)$match[1]);
+            preg_match('/^(?:segment|init)-(\d{6})\./', $name, $match);
+            $segment = (int)$match[1];
+            if (!is_file($path)) {
+                $this->sessions->requestSegment($id, $segment);
             }
-            $generation = (int)($state['generation'] ?? 0);
 
             $waitSeconds = max(5, (int)((string)getenv('MEDIA_SEGMENT_WAIT_SECONDS') ?: 30));
             if (function_exists('set_time_limit')) @set_time_limit($waitSeconds + 5);
             $deadline = microtime(true) + $waitSeconds;
             while (!is_file($path) && microtime(true) < $deadline) {
                 $state = $this->sessions->get($id, false);
-                if (($state['stopRequested'] ?? false) || (int)($state['generation'] ?? 0) !== $generation
-                    || (($state['status'] ?? '') === 'failed' && empty($state['requests']))) break;
+                // A seek can start a new generation for this very segment.
+                // Keep its existing HTTP request alive if it still has a producer.
+                if (($state['stopRequested'] ?? false) || !TranscodeSessionManager::isSegmentPending($state, $segment)) {
+                    clearstatcache(true, $path);
+                    break;
+                }
                 usleep(100000);
                 clearstatcache(true, $path);
             }
@@ -185,7 +190,16 @@ final class MediaTranscodeController
     public function status(): string
     {
         try {
-            $state = $this->sessions->get((string)($_GET['sessionId'] ?? ''));
+            // Mode checks should neither extend the session lifetime nor send the segment timeline.
+            $modeOnly = ($_GET['modeOnly'] ?? '') === '1';
+            $state = $this->sessions->get((string)($_GET['sessionId'] ?? ''), !$modeOnly);
+            if ($modeOnly) {
+                $this->json(['ok' => true, 'session' => [
+                    'mode' => $state['mode'],
+                    'actualMode' => $state['actualMode'] ?? null,
+                    'hardwareFailed' => $state['hardwareFailed'] ?? false,
+                ]]);
+            }
             unset($state['sourcePath'], $state['inspection']);
             $this->json(['ok' => true, 'session' => $state]);
         } catch (\InvalidArgumentException $e) {
