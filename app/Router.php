@@ -27,6 +27,7 @@ class Router
         }
 
         $routeData->handler = function () {
+            http_response_code(404);
             return '404 Not Found';
         };
 

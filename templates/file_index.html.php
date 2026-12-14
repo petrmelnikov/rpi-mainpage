@@ -461,9 +461,13 @@ document.addEventListener('DOMContentLoaded', function() {
         return mimeType + '; codecs="' + codecList.replace(/["\\]/g, '') + '"';
     }
 
-    function browserPlaybackCapabilities() {
-        const nativeHls = mediaElement.canPlayType(HLS_MIME_TYPE) !== ''
+    function supportsNativeHls() {
+        return mediaElement.canPlayType(HLS_MIME_TYPE) !== ''
             || mediaElement.canPlayType('application/x-mpegURL') !== '';
+    }
+
+    function browserPlaybackCapabilities() {
+        const nativeHls = supportsNativeHls();
         const hevcTypes = [
             'video/mp4; codecs="hvc1"',
             'video/mp4; codecs="hev1"',
@@ -712,6 +716,16 @@ document.addEventListener('DOMContentLoaded', function() {
         instance.attachMedia(playbackMedia);
     }
 
+    function preferHlsForAudio(mimeType, audio) {
+        // WebM can play silently on iPad without firing a media error.
+        // Desktop mode identifies iPadOS as a Mac with multitouch.
+        if (mimeType !== 'video/webm' || audio?.codec !== 'opus') return false;
+        const desktopMac = navigator.platform === 'MacIntel' || /Macintosh/.test(navigator.userAgent);
+        const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent)
+            || (desktopMac && navigator.maxTouchPoints > 1);
+        return isIOS && supportsNativeHls();
+    }
+
     async function selectVideoSource(path, mediaName, requestId) {
         let plan;
         try {
@@ -734,7 +748,7 @@ document.addEventListener('DOMContentLoaded', function() {
         const serverAllowsDirect = plan.directSupportedHint !== false
             && source.directSupportedHint !== false;
 
-        if (browserSupport !== '' && serverAllowsDirect) {
+        if (browserSupport !== '' && serverAllowsDirect && !preferHlsForAudio(mimeType, plan.audio)) {
             setDirectSource(path, mediaName, 'video', mimeTypeWithCodecs(mimeType, codecs));
             return;
         }

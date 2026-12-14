@@ -10,7 +10,6 @@ use App\Controller\MediaTranscodeController;
 use App\Controller\SettingsController;
 use App\Controller\SystemController;
 use App\Controller\ToolsController;
-use App\Controller\YouTubePlayerController;
 
 $app = App::getInstance();
 $app->appRoot = __DIR__;
@@ -24,7 +23,6 @@ $router = new Router();
 (new FileIndexController())->registerRoutes($router, $app->appRoot);
 (new MediaTranscodeController())->registerRoutes($router);
 (new SettingsController())->registerRoutes($router, $app->appRoot);
-(new YouTubePlayerController())->registerRoutes($router, $app->appRoot);
 
 $routeDataDto = $router->parse($_SERVER);
 $handler = $routeDataDto->handler;
@@ -34,7 +32,6 @@ $navigation = [
     '/top' => 'Процессы',
     '/file-index' => 'Файлы',
     '/tools' => 'Инструменты',
-    '/youtube-player' => 'YouTube',
     '/settings' => 'Настройки',
 ];
 $path = '/' . trim((string)parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH), '/');

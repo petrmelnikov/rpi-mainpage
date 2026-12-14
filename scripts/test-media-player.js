@@ -9,7 +9,8 @@ const template = fs.readFileSync(path.join(__dirname, '../templates/file_index.h
 for (const match of template.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)) {
     new vm.Script(match[1], { filename: 'file_index.inline.js' });
 }
-const start = template.slice(template.indexOf('    function setPlaybackMode('), template.indexOf('    async function selectVideoSource('));
+const capabilities = template.slice(template.indexOf('    function mimeTypeWithCodecs('), template.indexOf('    function destroyHlsInstance('));
+const start = template.slice(template.indexOf('    function setPlaybackMode('), template.indexOf('    // --- Backend media progress helpers'));
 const errorStart = template.indexOf("mediaModalElement.addEventListener('error'");
 const mediaError = template.slice(errorStart, template.indexOf("window.addEventListener('pagehide'", errorStart));
 
@@ -27,7 +28,7 @@ function fixture(nativeHls = false, mode = 'software-transcode') {
         attachMedia(media) { this.media = media; }
     }
     const context = vm.createContext({
-        console, Hls, HLS_MIME_TYPE: 'application/vnd.apple.mpegurl',
+        console, Hls, HLS_MIME_TYPE: 'application/vnd.apple.mpegurl', window: {}, navigator: {},
         currentMediaPath: '/movie.mkv', playbackRequestId: 1, currentMediaProgressRequest: Promise.resolve(22.5),
         playbackBadge: {}, playbackModeTimer: null, playbackAbortController: null, seekNotifyTimer: null,
         setTimeout(fn, delay, ...args) {
@@ -37,8 +38,13 @@ function fixture(nativeHls = false, mode = 'software-transcode') {
         },
         clearTimeout(callback) { timers.delete(callback); },
         activeTranscodeSessionId: 'old-session', hlsInstance: null, seekSequence: 0, player: {},
-        mediaElement: { pause() {}, removeAttribute() {}, querySelectorAll() { return []; }, load() {} },
-        browserPlaybackCapabilities() { return { nativeHls, hevc: true, hdr: false }; },
+        mediaElement: {
+            pause() {}, removeAttribute() {}, querySelectorAll() { return []; }, load() {},
+            canPlayType(type) {
+                if (type.startsWith('application/')) return nativeHls ? 'maybe' : '';
+                return 'probably';
+            }
+        },
         destroyHlsInstance() {}, showPlaybackError() {},
         stopTranscodeSession(id) { stopped.push(id); return new Promise(() => {}); },
         async fetch(url, options) {
@@ -46,7 +52,7 @@ function fixture(nativeHls = false, mode = 'software-transcode') {
             return { ok: true, async json() { return { mode, sessionId: 'new-session', playlistUrl: '/playlist', startTime: 22.5, segmentWaitSeconds: 45 }; } };
         },
     });
-    vm.runInContext(start, context);
+    vm.runInContext(capabilities + start, context);
     return { context, requests, stopped, timers };
 }
 
@@ -90,6 +96,37 @@ function fixture(nativeHls = false, mode = 'software-transcode') {
     assert.equal(native.context.player.source.sources[0].type, 'application/vnd.apple.mpegurl');
     assert.equal(native.context.hlsInstance, null, 'native HLS must not attach Hls.js');
     assert.equal(native.context.playbackBadge.textContent, 'HLS · Аудио · Программно (AAC)', 'native HLS can still transcode audio');
+
+    const webm = { source: { mime: 'video/webm', codecs: 'av01.0.08M.08, opus' }, audio: { codec: 'opus' } };
+    const ipad = { userAgent: 'Mozilla/5.0 (iPad; CPU OS 17_4 like Mac OS X)' };
+    const desktopIpad = { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X)', platform: 'MacIntel', maxTouchPoints: 5 };
+    for (const [device, plan, nativeHls, expectHls] of [
+        [ipad, webm, true, true],
+        [desktopIpad, webm, true, true],
+        [{ ...desktopIpad, platform: '' }, webm, true, true],
+        [{ userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X)' }, webm, true, true],
+        [{ ...desktopIpad, maxTouchPoints: 0 }, webm, true, false],
+        [{ userAgent: 'Android', maxTouchPoints: 5 }, webm, true, false],
+        [ipad, webm, false, false],
+        [ipad, { source: { mime: 'video/webm', codecs: 'av01.0.08M.08' }, audio: null }, true, false],
+        [ipad, { source: { mime: 'video/mp4', codecs: 'avc1.64001f, mp4a.40.2' }, audio: { codec: 'aac' } }, true, false],
+    ]) {
+        const { context: ctx, requests } = fixture(nativeHls);
+        ctx.navigator = device;
+        ctx.getPlaybackPlan = async () => plan;
+        ctx.currentMediaPath = 'downloads/example.' + plan.source.mime.split('/')[1];
+        await ctx.selectVideoSource(ctx.currentMediaPath, ctx.currentMediaPath, 1);
+        if (expectHls) {
+            assert.equal(requests.length, 1, 'select a single HLS session for WebM/Opus on iOS');
+            assert.equal(requests[0].url, '/file-index/transcode/start');
+            assert.equal(requests[0].body.startTime, 22.5);
+            assert.equal(ctx.player.source.sources[0].src, '/playlist', 'iPad WebM/Opus needs AAC even if canPlayType returns probably');
+            assert.equal(ctx.hlsInstance, null);
+        } else {
+            assert.equal(requests.length, 0, 'keep supported files direct outside the iPad audio workaround');
+            assert.match(ctx.player.source.sources[0].src, /^\/file-index\/stream\?/);
+        }
+    }
 
     const direct = fixture().context;
     for (const type of ['audio', 'video']) {

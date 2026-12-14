@@ -36,6 +36,10 @@ foreach (['/update-code', '/rebuild-containers'] as $path) {
     $get = $router->parse(['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => $path]);
     check($get->handler === [$system, 'showMaintenance'], "GET $path must only display settings");
 }
+$missing = $router->parse(['REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/missing-page']);
+($missing->handler)();
+check(http_response_code() === 404, 'Unregistered routes must return HTTP 404');
+http_response_code(200);
 
 putenv('SSD_SMARTCTL_DEVICE_TYPES={}');
 $collect = new \ReflectionMethod(SystemController::class, 'getSystemInfo');
@@ -60,6 +64,21 @@ $settings = TemplateRenderer::render($project . '/templates/settings.html.php', 
     'menuItems' => [['name' => "Dad's NAS", 'url' => 'http://localhost:9000']],
 ]);
 check(str_contains($settings, 'data-name="Dad&#039;s NAS"') && !str_contains($settings, 'onclick='), 'Quoted link names must be data');
+
+$renderMenu = static fn(array $items) => TemplateRenderer::render($project . '/templates/top_main_menu.html.php', [
+    'topMainMenu' => $items,
+    'navigation' => ['/' => 'Обзор'],
+    'section' => '/',
+]);
+$menu = $renderMenu([
+    (object)['name' => 'NAS & TV', 'url' => 'http://localhost/?a=1&b=2'],
+    (object)['name' => 'Router', 'url' => 'http://localhost:9000'],
+]);
+check(str_contains($menu, 'href="http://localhost/?a=1&amp;b=2">NAS &amp; TV</a>')
+    && str_contains($menu, 'href="http://localhost:9000">Router</a>'), 'Show all configured links and escape their names and URLs');
+check(str_contains($menu, '</nav>') && strpos($menu, 'NAS &amp; TV') > strpos($menu, '</nav>')
+    && !str_contains($menu, 'dropdown'), 'Quick links must stay outside the collapsed sections and dropdowns');
+check(!str_contains($renderMenu([]), 'quick-links'), 'Omit the quick links bar when empty');
 
 $root = sys_get_temp_dir() . '/rpi-ui-' . bin2hex(random_bytes(6));
 mkdir($root . '/config', 0700, true);
