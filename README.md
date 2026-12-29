@@ -58,7 +58,7 @@ Jellyfin Server приложению не нужен. В контейнер ус
 
 PHP-FPM/CLI, Composer для серверных скриптов, `jellyfin-ffmpeg`/`ffprobe`, `setsid` (`util-linux`), `tar`/`gzip`, `unzip`, а также основные загрузчики `aria2c`/`wget` уже предоставляются образом. Архивирование каталога, очередь загрузок и HLS worker запускаются внутри контейнера. Для аппаратного видео хост должен предоставлять ядро и устройства RK3588, перечисленные ниже.
 
-При запуске **без Docker** через `scripts/dev-start.sh` эти контейнерные зависимости переходят на локальную машину: PHP 8.2+ с JSON/ZIP, Composer, `tar`, `gzip`, загрузчик `aria2c` или `wget`, а для HLS — подходящий FFmpeg/FFprobe и Linux `setsid` из `util-linux`. `php-mbstring` улучшает поиск и обработку Unicode. Пути `MEDIA_PHP_CLI_BIN`, `MEDIA_FFMPEG_BIN`, `MEDIA_FFPROBE_BIN` должны указывать на локальные исполняемые файлы; Linux SMART/sysfs и аппаратный RKMPP на macOS недоступны. Старый `systemd_install.sh` дополнительно вызывает `sed` (пакет `sed`) и `systemctl`, но его шаблон службы отсутствует: для текущей установки используйте Docker-скрипты.
+Для локальной разработки **без Docker** через `scripts/dev-start.sh` установите PHP 8.2+ с JSON/ZIP, Composer, `tar`, `gzip` и загрузчик `aria2c` или `wget`. Для HLS нужны подходящий FFmpeg/FFprobe и Linux `setsid` из `util-linux`. `php-mbstring` улучшает поиск и обработку Unicode. Пути `MEDIA_PHP_CLI_BIN`, `MEDIA_FFMPEG_BIN`, `MEDIA_FFPROBE_BIN` должны указывать на локальные исполняемые файлы. Linux SMART/sysfs и аппаратный RKMPP на macOS недоступны.
 
 ## Установка на Orange Pi с нуля
 
@@ -82,9 +82,10 @@ sudo systemctl enable --now ssh
 - [Docker Engine для Ubuntu](https://docs.docker.com/engine/install/ubuntu/)
 - [настройка запуска Docker без sudo](https://docs.docker.com/engine/install/linux-postinstall/)
 
-После установки проверьте:
+На сервере с systemd включите [автозапуск Docker](https://docs.docker.com/engine/install/linux-postinstall/#configure-docker-to-start-on-boot-with-systemd) и проверьте версии Docker Engine и Compose.
 
 ```bash
+sudo systemctl enable --now docker.service containerd.service
 docker version
 docker compose version
 ```
@@ -129,10 +130,14 @@ nano .env
 
 ```dotenv
 HOST_MEDIA_ROOT=/media
+MEDIA_BIND_PROPAGATION=rslave
+FILE_INDEX_MOUNT=auto
 RPI_MAINPAGE_USE_OPI=auto
 ```
 
 `HOST_MEDIA_ROOT=/media` монтирует `/media` хоста в `/media` контейнера. Благодаря этому путь `/media/usb_ssd/downloads/movie.mkv` одинаков внутри Docker и на хосте, что важно для файлового каталога и SSH-команд.
+
+Держите `/media` и `/media/.rpi-mainpage-data` на постоянном разделе. При отключении SSD в `/media/usb_ssd` панель продолжит работать, а файловые операции приостановятся. Когда Linux снова смонтирует диск, «Файлы» и очередь обновятся автоматически. Для этого проверьте [автомонтирование по UUID и передачу событий монтирования в Docker](SERVER_SETUP_README.md#внешний-ssd).
 
 Если носитель смонтирован в другом месте, предпочтительно примонтировать или связать его на хосте под `/media`, сохранив одинаковые абсолютные пути. Не указывайте в качестве корня только `/media/usb_ssd/downloads`, если в настройках каталога используются полные хостовые пути.
 
@@ -224,7 +229,7 @@ http://<IP-адрес-Orange-Pi>/
 
 ```bash
 ./scripts/server-start.sh      # собрать при необходимости и запустить
-./scripts/server-stop.sh       # остановить контейнеры
+./scripts/server-stop.sh       # остановить и удалить контейнеры (compose down)
 ./scripts/server-restart.sh    # пересобрать и пересоздать контейнеры
 ./scripts/server-update.sh     # git pull, composer install, rebuild и restart
 ./scripts/server-check.sh      # проверить конфигурацию, FFmpeg и RKMPP
@@ -243,6 +248,20 @@ RPI_MAINPAGE_USE_OPI=1
 ```dotenv
 RPI_MAINPAGE_USE_OPI=0
 ```
+
+## Автозапуск после перезагрузки
+
+У `app` и `nginx` задано [`restart: unless-stopped`](https://docs.docker.com/engine/containers/start-containers-automatically/). При включении сервера Docker запускает существующие контейнеры без пересборки. Если вы остановили их вручную или удалили через `./scripts/server-stop.sh`, верните их в работу командой `./scripts/server-start.sh`.
+
+Для уже установленного приложения один раз пересоздайте контейнеры после обновления файлов проекта. Выполните эти команды из каталога проекта на сервере.
+
+```bash
+sudo systemctl enable --now docker.service containerd.service
+./scripts/server-restart.sh
+docker inspect -f '{{.Name}} {{.HostConfig.RestartPolicy.Name}}' rpi-mainpage-app rpi-mainpage-nginx
+```
+
+Для обоих контейнеров ожидается `unless-stopped`. После следующей загрузки проверьте приложение командой `./scripts/server-check.sh`. Отсутствие внешнего SSD не должно мешать запуску Docker.
 
 ## Проверка видео
 

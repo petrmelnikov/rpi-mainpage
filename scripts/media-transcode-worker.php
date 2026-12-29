@@ -7,6 +7,7 @@ use App\App;
 use App\Media\MediaToolchain;
 use App\Media\SegmentTimeline;
 use App\Media\TranscodeSessionManager;
+use App\Support\CatalogStorage;
 
 require_once dirname(__DIR__) . '/vendor/autoload.php';
 
@@ -120,6 +121,9 @@ try {
         $idleSince = microtime(true);
     }
 } catch (Throwable $e) {
+    if (isset($workDir) && is_dir($workDir)) {
+        clearWorkDirectory($workDir);
+    }
     $sessions->update($sessionId, static function (array $state) use ($e): array {
         $state['status'] = 'failed';
         $state['error'] = $e->getMessage();
@@ -164,6 +168,7 @@ function buildCommand(
     $offset = $starts[$segment];
     $batchDuration = ($starts[$segment + $batchSize] ?? (float)$state['duration']) - $offset;
     $source = (string)($state['sourcePath'] ?? '');
+    if (!CatalogStorage::available(dirname($source))) throw new RuntimeException(CatalogStorage::UNAVAILABLE);
     if ($source === '' || !is_file($source)) throw new RuntimeException('Transcode source disappeared');
 
     $toneMap = (bool)($state['decision']['toneMap'] ?? false);
@@ -280,6 +285,7 @@ function runFfmpeg(array $argv, string $sessionId, TranscodeSessionManager $sess
 
         $stderr = '';
         $cancelled = false;
+        $nextMountCheck = time() + 1;
         while (true) {
             $chunk = (string)stream_get_contents($pipes[2]);
             if ($chunk !== '') {
@@ -287,6 +293,13 @@ function runFfmpeg(array $argv, string $sessionId, TranscodeSessionManager $sess
                 file_put_contents($sessionDir . '/ffmpeg.log', $chunk, FILE_APPEND | LOCK_EX);
             }
             $state = $sessions->get($sessionId, false);
+            if (time() >= $nextMountCheck) {
+                $nextMountCheck = time() + 1;
+                if (!CatalogStorage::available(dirname($state['sourcePath']))) {
+                    // The finally block terminates FFmpeg and prevents retries.
+                    throw new RuntimeException(CatalogStorage::UNAVAILABLE);
+                }
+            }
             if (($state['stopRequested'] ?? false) || (int)($state['generation'] ?? 0) !== $generation) {
                 $cancelled = true;
                 proc_terminate($process, 15);

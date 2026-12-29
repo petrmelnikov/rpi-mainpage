@@ -4,13 +4,20 @@ services:
       context: .
       dockerfile: docker/php/Dockerfile
     container_name: rpi-mainpage-app
+    restart: unless-stopped
     volumes:
       - ./:/app
-      - ${HOST_MEDIA_ROOT:-/media}:/media
+      # Propagate host SSD mount/unmount events into PHP, never back to the host.
+      - type: bind
+        source: ${HOST_MEDIA_ROOT:-/media}
+        target: /media
+        bind:
+          propagation: ${MEDIA_BIND_PROPAGATION:-rslave}
     env_file:
       - .env.ssh
     environment:
       SHELL_OVER_SSH: "1"
+      FILE_INDEX_MOUNT: ${FILE_INDEX_MOUNT:-auto}
       SSD_SMARTCTL_DEVICE_TYPES: "${SSD_SMARTCTL_DEVICE_TYPES:-}"
       # Keep app state on host-mounted storage so data survives container rebuilds.
       UPLOAD_BASE_DIR: /media/.rpi-mainpage-data
@@ -39,6 +46,7 @@ services:
   nginx:
     image: nginx:1.27-alpine
     container_name: rpi-mainpage-nginx
+    restart: unless-stopped
     depends_on:
       - app
     ports:

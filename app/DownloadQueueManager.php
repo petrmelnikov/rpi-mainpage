@@ -49,6 +49,13 @@ class DownloadQueueManager
         });
     }
 
+    public function hasQueuedJobs(): bool
+    {
+        return $this->withLocked(static function (array $data): array {
+            return [$data, in_array('queued', array_column($data['jobs'], 'status'), true)];
+        });
+    }
+
     public function claimNextQueued(): ?array
     {
         return $this->withLocked(function (array $data): array {
@@ -128,10 +135,12 @@ class DownloadQueueManager
 
             [$newData, $result] = $callback($data);
 
-            rewind($fp);
-            ftruncate($fp, 0);
-            fwrite($fp, json_encode($newData, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
-            fflush($fp);
+            if ($newData !== $data) {
+                rewind($fp);
+                ftruncate($fp, 0);
+                fwrite($fp, json_encode($newData, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
+                fflush($fp);
+            }
             flock($fp, LOCK_UN);
 
             return $result;

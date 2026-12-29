@@ -6,6 +6,12 @@ declare(strict_types=1);
 use App\App;
 use App\Controller\FileIndexController;
 use App\DownloadQueueManager;
+use App\FileIndexManager;
+use App\Support\CatalogStorage;
+
+if (PHP_SAPI !== 'cli') {
+    exit;
+}
 
 $appRoot = dirname(__DIR__);
 require_once $appRoot . '/vendor/autoload.php';
@@ -24,9 +30,17 @@ if (!flock($lockFp, LOCK_EX | LOCK_NB)) {
 }
 
 $queue = new DownloadQueueManager();
+$files = new FileIndexManager();
 
 try {
-    while (true) {
+    while ($queue->hasQueuedJobs()) {
+        $catalog = $files->getCatalogPath();
+        if (!CatalogStorage::available($catalog)) {
+            // Leave all jobs queued. This single background worker resumes even
+            // if the user closed the browser before the disk came back.
+            sleep(5);
+            continue;
+        }
         $job = $queue->claimNextQueued();
         if (!is_array($job)) {
             break;
@@ -39,7 +53,13 @@ try {
             continue;
         }
 
-        $result = FileIndexController::downloadByUrlToDirectory($url, $targetDir);
+        $root = realpath($catalog);
+        $target = realpath($targetDir);
+        if ($root === false || $target === false || !str_starts_with($target . '/', rtrim($root, '/') . '/')) {
+            $queue->finishJob((string)$job['id'], false, ['error' => 'Папка загрузки недоступна или находится за пределами текущего каталога.']);
+            continue;
+        }
+        $result = FileIndexController::downloadByUrlToDirectory($url, $target);
         $queue->finishJob((string)$job['id'], (bool)($result['ok'] ?? false), $result);
     }
 } finally {

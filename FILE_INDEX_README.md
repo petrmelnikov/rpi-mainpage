@@ -35,6 +35,14 @@ Settings are stored in `config/file_index.json`:
 }
 ```
 
+## Removable storage
+
+On Linux, `FILE_INDEX_MOUNT=auto` treats `/media/<disk>` as the required mount for a catalog under that path. See [server setup](SERVER_SETUP_README.md#внешний-ssd) for automatic mounting and Docker configuration.
+
+The browser and queue check `GET /file-index/availability` every five seconds while visible. This endpoint returns `{"ok":true,"available":false}` when the disk is unavailable. The dashboard and settings stay accessible. File and playback operations return HTTP 503 with code `catalog_unavailable` until the catalog is available again. Pending downloads wait for the mount. Interrupted transfers may need a manual retry.
+
+Run `php scripts/test-catalog-availability.php` to simulate removal and reconnection without a physical disk.
+
 ## Usage
 - Choose **Файлы** or open `/file-index`. Use the folder names and breadcrumbs for navigation.
 - Choose **Добавить** to create a folder, upload files or download from a URL. **Очередь** opens the download queue and keeps the current directory, search and sort order for the return link.

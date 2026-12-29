@@ -8,6 +8,7 @@ use App\FileIndexManager;
 use App\Router;
 use App\ShellCommandExecutor;
 use App\Media\MediaToolchain;
+use App\Support\CatalogStorage;
 use App\Support\PathGuard;
 
 class FileIndexController
@@ -227,7 +228,7 @@ class FileIndexController
 
     private static function isDirectoryWritableForOperation(string $dir): bool
     {
-        if (!is_dir($dir)) {
+        if (!CatalogStorage::available($dir)) {
             return false;
         }
 
@@ -247,18 +248,21 @@ class FileIndexController
 
     public static function downloadByUrlToDirectory(string $url, string $targetDir): array
     {
-        $escapedDir = escapeshellarg($targetDir);
+        $mount = CatalogStorage::requiredMount($targetDir);
+        // Pin the working directory for the lifetime of the downloader. Never
+        // ask wget/aria2 to recreate an absolute path after an unmount.
+        $enter = 'cd ' . escapeshellarg($targetDir) . ' && ';
         $escapedUrl = escapeshellarg($url);
         $isShellOverSsh = ShellCommandExecutor::isSshEnabled();
 
         $commands = [
             [
                 'tool' => 'aria2c',
-                'cmd' => 'aria2c --allow-overwrite=false --auto-file-renaming=false --dir=' . $escapedDir . ' -- ' . $escapedUrl . ' 2>&1',
+                'cmd' => 'aria2c --allow-overwrite=false --auto-file-renaming=false --dir=. -- ' . $escapedUrl . ' 2>&1',
             ],
             [
                 'tool' => 'wget',
-                'cmd' => 'wget -P ' . $escapedDir . ' ' . $escapedUrl . ' 2>&1',
+                'cmd' => 'wget -P . -- ' . $escapedUrl . ' 2>&1',
             ],
         ];
 
@@ -273,13 +277,22 @@ class FileIndexController
 
         foreach ($modes as $mode) {
             foreach ($commands as $item) {
+                if (!CatalogStorage::available($targetDir)) {
+                    return ['ok' => false, 'error' => CatalogStorage::UNAVAILABLE];
+                }
+                $command = $enter . $item['cmd'];
                 $output = [];
                 $exitCode = 1;
                 $attemptsCount++;
 
                 if ($mode === 'ssh') {
                     $marker = '__CMD_EXIT_CODE__';
-                    $wrapped = $item['cmd'] . '; printf "\\n' . $marker . '%s\\n" "$?"';
+                    if ($mount !== null) {
+                        // The SSH host has its own mount namespace.
+                        $command = 'findmnt -rn -M ' . escapeshellarg($mount)
+                            . ' -O rw -t noautofs >/dev/null && ' . $command;
+                    }
+                    $wrapped = $command . '; printf "\\n' . $marker . '%s\\n" "$?"';
                     try {
                         $raw = ShellCommandExecutor::execute($wrapped);
                     } catch (\RuntimeException $e) {
@@ -297,7 +310,7 @@ class FileIndexController
                     }
                     $output = array_values($output);
                 } else {
-                    @exec($item['cmd'], $output, $exitCode);
+                    @exec($command, $output, $exitCode);
                 }
 
                 if ($exitCode === 0) {
@@ -466,6 +479,7 @@ class FileIndexController
         $this->appRoot = $appRoot;
 
         $router->addRoute('GET', '/file-index', [$this, 'index'], $appRoot . '/templates/file_index.html.php');
+        $router->addRoute('GET', '/file-index/availability', [$this, 'availability']);
         $router->addRoute('POST', '/file-index/delete', [$this, 'delete']);
         $router->addRoute('POST', '/file-index/delete-selected', [$this, 'deleteSelected']);
         $router->addRoute('POST', '/file-index/dir/create', [$this, 'createDirectory']);
@@ -490,6 +504,15 @@ class FileIndexController
         $router->addRoute('GET', '/file-index/download/file', [$this, 'downloadFile']);
         $router->addRoute('GET', '/file-index/nfo', [$this, 'getNfo']);
         $router->addRoute('POST', '/file-index/nfo', [$this, 'saveNfo']);
+    }
+
+    public function availability(): void
+    {
+        header('Cache-Control: no-store');
+        self::jsonResponse([
+            'ok' => true,
+            'available' => CatalogStorage::available((new FileIndexManager())->getCatalogPath()),
+        ]);
     }
 
     public function index(): array
@@ -1260,8 +1283,11 @@ class FileIndexController
             self::jsonResponse(['ok' => false, 'error' => 'Не все части файла загружены.', 'missing' => $missing], 409);
         }
 
-        // Assemble.
-        $out = @fopen($destPath, 'wb');
+        // Chunk validation can take time. Recheck before opening the destination.
+        if (!CatalogStorage::available($targetDir)) {
+            self::jsonResponse(['ok' => false, 'error' => CatalogStorage::UNAVAILABLE], 503);
+        }
+        $out = @fopen($destPath, 'xb');
         if (!$out) {
             self::jsonResponse(['ok' => false, 'error' => 'Не удалось создать файл.'], 500);
         }

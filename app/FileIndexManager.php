@@ -2,6 +2,8 @@
 
 namespace App;
 
+use App\Support\CatalogStorage;
+
 class FileIndexManager
 {
     private string $configPath;
@@ -35,11 +37,13 @@ class FileIndexManager
             return $errors;
         }
         
-        if (!file_exists($path)) {
+        if (CatalogStorage::requiredMount($path) !== null && !CatalogStorage::available($path)) {
+            $errors[] = CatalogStorage::UNAVAILABLE;
+        } elseif (!file_exists($path)) {
             $errors[] = 'Папка не найдена. Проверьте путь на сервере.';
         } elseif (!is_dir($path)) {
             $errors[] = 'Укажите путь к папке, а не к файлу.';
-        } elseif (!is_readable($path)) {
+        } elseif (!is_readable($path) || !is_executable($path)) {
             $errors[] = 'У сервера нет прав на чтение этой папки.';
         }
         
@@ -117,7 +121,7 @@ class FileIndexManager
         }
 
         $catalog = $this->getCatalogPath();
-        $root = $catalog === '' ? false : realpath($catalog);
+        $root = CatalogStorage::available($catalog) ? realpath($catalog) : false;
         if ($root === false || !is_dir($root)) {
             throw new \RuntimeException('Каталог недоступен.');
         }
